@@ -126,9 +126,20 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           ),
           COALESCE(
             (
-              SELECT MAX(ordinal)
-              FROM orchestration_v2_turn_item_positions
-              WHERE thread_id = ${input.threadId}
+              -- The run's own queued messages use no band yet: a steer placed as the run's
+              -- first item must not push the run's later items past it.
+              SELECT MAX(position.ordinal)
+              FROM orchestration_v2_turn_item_positions AS position
+              LEFT JOIN orchestration_v2_projection_turn_items AS item
+                ON item.thread_id = position.thread_id
+                AND item.turn_item_id = position.turn_item_id
+              WHERE position.thread_id = ${input.threadId}
+                AND NOT COALESCE(
+                  item.run_id = ${input.runId}
+                    AND item.type = 'user_message'
+                    AND item.status = 'pending',
+                  false
+                )
             ) / 1000000 + 1,
             0
           )
