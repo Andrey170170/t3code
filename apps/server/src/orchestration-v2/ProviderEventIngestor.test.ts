@@ -1803,19 +1803,6 @@ layer("ProviderEventIngestorV2", (it) => {
           ...(atPromptStart && status === "completed" ? { atPromptStart: true } : {}),
         });
 
-      // The fork places a run's items in its own band, which its prompt anchors.
-      const promptMessageId = MessageId.make("message:steer-read-prompt");
-      yield* ingest({
-        type: "turn_item.updated",
-        driver: CODEX_DRIVER,
-        turnItem: {
-          ...steer,
-          id: idAllocator.derive.userTurnItem({ messageId: promptMessageId }),
-          messageId: promptMessageId,
-          inputIntent: "turn_start",
-          text: "Original prompt",
-        },
-      });
       yield* ingest({ type: "turn_item.updated", driver: CODEX_DRIVER, turnItem: steer });
       yield* steerUpdated("pending");
       assert.deepInclude(yield* projected, { status: "pending", completedAt: null });
