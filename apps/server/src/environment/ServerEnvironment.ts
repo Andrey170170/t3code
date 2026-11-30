@@ -310,11 +310,13 @@ export const make = Effect.gen(function* () {
       linkThreadStream: true,
       linkClientPairing: true,
       linkPairingForLink: true,
+      threadImport: true,
       mcpApprovalCodes: true,
       peerLinkPairingCodes: true,
       mcpHostedApproval: true,
       shellThreadFamilies: true,
       shellOlderSettled: true,
+      htmlPreviewTheme: true,
       // Fork builds report to the fork's collector, not the T3 team, so feedback stays hidden.
       agentFeedback: false,
     },

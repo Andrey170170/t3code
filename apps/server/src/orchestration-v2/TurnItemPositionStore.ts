@@ -40,11 +40,14 @@ export interface TurnItemPositionStoreV2Shape {
       readonly placement?: "append" | "run_start";
       // Keep an existing position even when it lies outside the run's band.
       readonly keepExisting?: boolean;
+      // Move an existing position to the end of its run's band.
+      readonly moveToEnd?: boolean;
     } & TurnItemPositionHints,
   ) => Effect.Effect<number, TurnItemPositionStoreError>;
   readonly normalize: (
     item: OrchestrationV2TurnItem,
     hints?: TurnItemPositionHints,
+    moveToEnd?: boolean,
   ) => Effect.Effect<OrchestrationV2TurnItem, TurnItemPositionStoreError>;
 }
 
@@ -144,6 +147,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           runBand,
           placement = "append",
           keepExisting = false,
+          moveToEnd = false,
         }) {
           const band = { threadId, turnItemId, runId, runOrdinal, runBand };
           const placed = yield* placedPosition(threadId, turnItemId);
@@ -152,16 +156,21 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
             // its run's band: a steer that missed its turn moves into the run it starts.
             const mayHaveMoved =
               placed.status === null || placed.status === "pending" || placed.runId !== runId;
-            if (keepExisting || runId === null || !mayHaveMoved) return placed.ordinal;
+            if (!moveToEnd && (keepExisting || runId === null || !mayHaveMoved)) {
+              return placed.ordinal;
+            }
             const target =
               runBand ?? (yield* sql<{ readonly value: number }>`${bandOf(band)}`)[0]?.value;
-            if (target === undefined || positionBand(placed.ordinal) === target) {
+            if (target === undefined || (!moveToEnd && positionBand(placed.ordinal) === target)) {
               return placed.ordinal;
             }
             yield* sql`
               UPDATE orchestration_v2_turn_item_positions
               SET ordinal = (
-                SELECT COALESCE(MAX(ordinal), ${target} * 1000000) + 1
+                SELECT CASE
+                  WHEN MAX(ordinal) = ${placed.ordinal} THEN ${placed.ordinal}
+                  ELSE COALESCE(MAX(ordinal), ${target} * 1000000) + 1
+                END
                 FROM orchestration_v2_turn_item_positions
                 WHERE thread_id = ${threadId}
                   AND ordinal >= ${target} * 1000000
@@ -217,13 +226,14 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
     return TurnItemPositionStoreV2.of({
       allocate,
       // Per-event normalization shares the enclosing orchestration span.
-      normalize: Effect.fnUntraced(function* (item, hints = {}) {
+      normalize: Effect.fnUntraced(function* (item, hints = {}, moveToEnd = false) {
         return yield* allocate({
           threadId: item.threadId,
           turnItemId: item.id,
           runId: item.runId,
           // Queued steers keep their submission order until their run starts (see Orchestrator).
           keepExisting: item.status === "pending",
+          moveToEnd,
           ...hints,
         }).pipe(Effect.map((ordinal) => (item.ordinal === ordinal ? item : { ...item, ordinal })));
       }),
