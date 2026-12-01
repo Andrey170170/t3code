@@ -7568,117 +7568,121 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
-  it.effect("keeps a first read's CI failure in a wake that later news folds into", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const projectId = ProjectId.make("pr-watch-fold-baseline-project");
-      const threadId = ThreadId.make("runtime-pull-request-watch-fold-baseline");
-      yield* seedProject({
-        projectId,
-        title: "Watch fold baseline",
-        workspaceRoot: "/workspace/watch-fold-baseline",
-        defaultModelSelection: null,
-        createdAt: "2026-10-01T00:00:00.000Z",
-      });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-fold-baseline-create"),
-        threadId,
-        projectId,
-        title: "Watch fold baseline",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-fold-baseline-busy"),
-        threadId,
-        messageId: MessageId.make("pr-watch-fold-baseline-busy"),
-        text: "Keep the provider occupied.",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
-      // CI was running when the watch started, so a failure on the first read is news.
-      yield* orchestrator.dispatch({
-        type: "thread.pull-request.watch",
-        commandId: CommandId.make("pr-watch-fold-baseline-start"),
-        threadId,
-        host: "github.com",
-        repository: "pingdotgg/t3code",
-        number: 14,
-        watching: true,
-        checksPending: true,
-        link: { url: "https://github.com/pingdotgg/t3code/pull/14", source: "agent" },
-      });
+  it.effect.each([
+    { status: "failure", number: 14, told: ["- Checks failed", "  - lint"] },
+    { status: "success", number: 15, told: ["- All 1 check passed"] },
+  ] as const)(
+    "keeps a first read's CI $status in a wake that later news folds into",
+    ({ status, number, told }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projectId = ProjectId.make(`pr-watch-fold-baseline-${status}-project`);
+        const threadId = ThreadId.make(`runtime-pull-request-watch-fold-baseline-${status}`);
+        yield* seedProject({
+          projectId,
+          title: "Watch fold baseline",
+          workspaceRoot: "/workspace/watch-fold-baseline",
+          defaultModelSelection: null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`pr-watch-fold-baseline-${status}-create`),
+          threadId,
+          projectId,
+          title: "Watch fold baseline",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`pr-watch-fold-baseline-${status}-busy`),
+          threadId,
+          messageId: MessageId.make(`pr-watch-fold-baseline-${status}-busy`),
+          text: "Keep the provider occupied.",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        // CI was running when the watch started, so its outcome on the first read is news.
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`pr-watch-fold-baseline-${status}-start`),
+          threadId,
+          host: "github.com",
+          repository: "pingdotgg/t3code",
+          number,
+          watching: true,
+          checksPending: true,
+          link: { url: `https://github.com/pingdotgg/t3code/pull/${number}`, source: "agent" },
+        });
 
-      let comments: Array<PullRequestComment> = [];
-      const reactor = yield* PullRequestWatchReactor.make.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            NodeServices.layer,
-            NodeCrypto.layer,
-            Layer.mock(PullRequestService.PullRequestService)({
-              detail: () =>
-                Effect.succeed({
-                  ...watchedPullRequestDetail({
-                    projectId,
-                    number: 14,
-                    at: "2026-10-02T12:00:00.000Z",
+        let comments: Array<PullRequestComment> = [];
+        const reactor = yield* PullRequestWatchReactor.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              Layer.mock(PullRequestService.PullRequestService)({
+                detail: () =>
+                  Effect.succeed({
+                    ...watchedPullRequestDetail({
+                      projectId,
+                      number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    checks: [{ name: "lint", status, description: null, url: null }],
                   }),
-                  checks: [{ name: "lint", status: "failure", description: null, url: null }],
-                }),
-              activity: () =>
-                Effect.sync(() => ({
-                  comments,
-                  commentCount: comments.length,
-                  commentsTruncated: false,
-                  reviewThreads: [],
-                  commits: [],
-                })),
-            }),
+                activity: () =>
+                  Effect.sync(() => ({
+                    comments,
+                    commentCount: comments.length,
+                    commentsTruncated: false,
+                    reviewThreads: [],
+                    commits: [],
+                  })),
+              }),
+            ),
           ),
-        ),
-      );
-      const wakes = Effect.map(orchestrator.getThreadProjection(threadId), (projection) =>
-        projection.runs.flatMap((run) => {
-          const message = projection.messages.find(
-            (candidate) => candidate.id === run.userMessageId && candidate.notification,
-          );
-          return message === undefined ? [] : [message.text];
-        }),
-      );
+        );
+        const wakes = Effect.map(orchestrator.getThreadProjection(threadId), (projection) =>
+          projection.runs.flatMap((run) => {
+            const message = projection.messages.find(
+              (candidate) => candidate.id === run.userMessageId && candidate.notification,
+            );
+            return message === undefined ? [] : [message.text];
+          }),
+        );
 
-      yield* reactor.sweep;
-      assert.include((yield* wakes)[0], "- Checks failed");
-      comments = [
-        {
-          id: "one",
-          kind: "issue-comment",
-          author: { login: "reviewer", name: null, avatarUrl: null },
-          body: "Comment one.",
-          createdAt: "2999-01-01T00:00:01.000Z",
-          url: null,
-          path: null,
-          reviewState: null,
-        },
-      ];
-      yield* TestClock.adjust("11 minutes");
-      yield* reactor.sweep;
+        yield* reactor.sweep;
+        assert.include((yield* wakes)[0], told[0]);
+        comments = [
+          {
+            id: "one",
+            kind: "issue-comment",
+            author: { login: "reviewer", name: null, avatarUrl: null },
+            body: "Comment one.",
+            createdAt: "2999-01-01T00:00:01.000Z",
+            url: null,
+            path: null,
+            reviewState: null,
+          },
+        ];
+        yield* TestClock.adjust("11 minutes");
+        yield* reactor.sweep;
 
-      const folded = yield* wakes;
-      assert.lengthOf(folded, 1);
-      assert.include(folded[0], "- Checks failed");
-      assert.include(folded[0], "  - lint");
-      assert.include(folded[0], '  - reviewer: "Comment one."');
-    }),
+        const folded = yield* wakes;
+        assert.lengthOf(folded, 1);
+        for (const line of told) assert.include(folded[0], line);
+        assert.include(folded[0], '  - reviewer: "Comment one."');
+      }),
   );
 
   it.effect("folds one pull request's news alone while another's queues its own wake", () =>

@@ -227,7 +227,8 @@ function planRead(
 /**
  * The watch later news folds against. A first read records the 👍, checks, and conflict already
  * there without telling them, so folds keep that record but not the news fields the wake tells.
- * CI pending at the start makes a first read's failures news, so the record leaves those out.
+ * A first read can still tell CI that was pending at the start, or a re-watch's conflict, so the
+ * record leaves out whatever it told.
  */
 function foldBaseOf(
   watch: ThreadPullRequestWatch,
@@ -236,6 +237,7 @@ function foldBaseOf(
   const thumbsUp = watch.thumbsUp ?? next.thumbsUp;
   if (watch.awaitingBaseline === undefined) return { ...watch, thumbsUp };
   const { mergeQueueRemovalId: _, ...recorded } = next;
+  const told = new Set(changes.map((change) => change.kind));
   const toldFailed = new Set(
     changes.flatMap((change) =>
       change.kind === "checks-failed" ? change.failed.map((check) => check.name) : [],
@@ -243,6 +245,9 @@ function foldBaseOf(
   );
   return {
     ...recorded,
+    ...(told.has("checks-passed") && { passed: false, passedChecks: [] }),
+    ...(told.has("conflicting") && { conflicting: false }),
+    ...(told.has("needs-rebase") && { rebaseRequired: false }),
     failedChecks: recorded.failedChecks.filter((name) => !toldFailed.has(name)),
     remarksThrough: watch.remarksThrough,
     remarkIds: watch.remarkIds,
