@@ -8754,13 +8754,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         // Queue.fail lets readers drain buffered notifications before the dead process retires.
         // An idle exit (the app-server stopped with the T3 server) ends the session as stopped,
-        // with no thread error. Open background work is not idle: only the failure ends it.
+        // with no thread error. Open background work or a goal held between turns is not idle:
+        // only the failure ends it.
         yield* client.awaitTermination.pipe(
           Effect.catch((cause) =>
             Effect.gen(function* () {
               const working =
                 (yield* Ref.get(activeTurns)).size > 0 ||
                 (yield* Ref.get(pendingRootTurns)).size > 0 ||
+                goalHolds.size > 0 ||
                 (yield* hasPendingBackgroundWork);
               if (working) return yield* retireAppServer(cause);
               retired = true;
