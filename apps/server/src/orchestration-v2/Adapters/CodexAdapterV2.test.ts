@@ -1021,21 +1021,41 @@ function withReplayRequestId(
 
 describe("CodexAdapterV2 process exit", () => {
   it.effect.each([
-    { exit: "numeric", active: false },
-    { exit: "SIGKILL", active: false },
-    { exit: "numeric", active: true },
-    { exit: "SIGKILL", active: true },
-  ] as const)("ends the shared session after $exit (active turn: $active)", ({ exit, active }) =>
+    { exit: "numeric", state: "idle" },
+    { exit: "SIGKILL", state: "idle" },
+    { exit: "numeric", state: "running" },
+    { exit: "SIGKILL", state: "running" },
+    { exit: "numeric", state: "goal-hold" },
+  ] as const)("ends the shared session after $exit ($state)", ({ exit, state }) =>
     Effect.gen(function* () {
-      const scenario = `process-exit-${exit}-${active}`;
+      const scenario = `process-exit-${exit}-${state}`;
       const nativeThreadId = `native-${scenario}`;
       const nativeTurnId = `turn-${scenario}`;
       const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
       const emit = (frame: unknown) =>
         Queue.offer(input, new TextEncoder().encode(JSON.stringify(frame) + "\n"));
+      const emitGoal = (turnId: string | null, tokensUsed: number) =>
+        emit({
+          method: "thread/goal/updated",
+          params: {
+            threadId: nativeThreadId,
+            turnId,
+            goal: {
+              threadId: nativeThreadId,
+              objective: "Ship the feature",
+              status: "active",
+              tokenBudget: null,
+              tokensUsed,
+              timeUsedSeconds: 3,
+              createdAt: 1782622440,
+              updatedAt: 1782622450,
+            },
+          },
+        });
       const outputEnded = yield* Deferred.make<void>();
       const turnStarted = yield* Deferred.make<void>();
       const turnCompleted = yield* Deferred.make<void>();
+      const goalAccounted = yield* Deferred.make<void>();
       const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
       const preamble = withConfigReadBeforeTurnStart(
         codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" }),
@@ -1107,7 +1127,10 @@ describe("CodexAdapterV2 process exit", () => {
                 ? Deferred.succeed(turnStarted, undefined)
                 : event.type === "turn.terminal"
                   ? Deferred.succeed(turnCompleted, undefined)
-                  : Effect.void,
+                  : event.type === "provider_thread.updated" &&
+                      event.providerThread.goal?.tokensUsed === 11
+                    ? Deferred.succeed(goalAccounted, undefined)
+                    : Effect.void,
             ),
           ),
         ),
@@ -1135,7 +1158,8 @@ describe("CodexAdapterV2 process exit", () => {
         },
       });
       yield* Deferred.await(turnStarted);
-      if (!active) {
+      if (state === "goal-hold") yield* emitGoal(nativeTurnId, 10);
+      if (state !== "running") {
         yield* emit({
           method: "turn/completed",
           params: {
@@ -1143,10 +1167,18 @@ describe("CodexAdapterV2 process exit", () => {
             turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
           },
         });
+      }
+      if (state === "idle") {
         yield* Deferred.await(turnCompleted);
         assert.isTrue(
           events.some((event) => event.type === "turn.terminal" && event.status === "completed"),
         );
+      }
+      if (state === "goal-hold") {
+        // The run stays open through the continuation grace, which the test clock never reaches.
+        yield* emitGoal(null, 11);
+        yield* Deferred.await(goalAccounted);
+        assert.isFalse(events.some((event) => event.type === "turn.terminal"));
       }
 
       yield* Queue.end(input);
@@ -1156,7 +1188,7 @@ describe("CodexAdapterV2 process exit", () => {
       assert.strictEqual(rpcError, terminationError);
       // Without the fix the stream never ends, so this waits until the project timeout.
       const readerExit = yield* Fiber.await(eventReader);
-      if (!active) {
+      if (state === "idle") {
         // An idle exit (such as the T3 server stopping Codex) retires the session as
         // stopped, without recording an error on every thread that used it.
         assert.isTrue(Exit.isSuccess(readerExit));
