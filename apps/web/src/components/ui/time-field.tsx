@@ -95,7 +95,7 @@ function TimeField({
       <ComboboxInput
         {...inputProps}
         triggerIcon={<ClockIcon />}
-        triggerLabel={gt("Choose time")}
+        triggerLabel={gt`Choose time`}
         onBlur={() => {
           // Leaving keeps an unambiguous typed time. Anything else clears the
           // value, as `<input type="time">` does, so a button pressed next
