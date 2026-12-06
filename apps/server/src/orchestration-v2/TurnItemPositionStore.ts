@@ -180,7 +180,11 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
               SET ordinal = (
                 SELECT CASE
                   WHEN MAX(ordinal) = ${placed.ordinal} THEN ${placed.ordinal}
-                  ELSE COALESCE(MAX(ordinal), ${target} * 1000000) + 1
+                  ELSE ${
+                    placement === "run_start"
+                      ? sql`CASE WHEN COALESCE(MIN(ordinal), ${target} * 1000000 + 1) > ${target} * 1000000 THEN ${target} * 1000000 ELSE MAX(ordinal) + 1 END`
+                      : sql`COALESCE(MAX(ordinal), ${target} * 1000000) + 1`
+                  }
                 END
                 FROM orchestration_v2_turn_item_positions
                 WHERE thread_id = ${threadId}
