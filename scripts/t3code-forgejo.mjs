@@ -251,14 +251,19 @@ try {
             stdio: "ignore",
           }).status === 0;
         const helpers = shipped ? NodePath.join(unpacked, "package/helpers") : root;
-        run("bash", [
-          NodePath.join(helpers, "scripts/t3code-install"),
-          ...(instance ? ["--instance", instance] : []),
-          "--package",
-          tarball,
-          "--build-id",
-          version,
-        ]);
+        // Not from the helpers folder, which the installer replaces.
+        run(
+          "bash",
+          [
+            NodePath.join(helpers, "scripts/t3code-install"),
+            ...(instance ? ["--instance", instance] : []),
+            "--package",
+            tarball,
+            "--build-id",
+            version,
+          ],
+          { cwd: temporary },
+        );
       }
     }
   }

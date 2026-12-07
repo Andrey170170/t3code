@@ -246,12 +246,16 @@ node -e '
   };
   fs.writeFileSync(process.argv[1], JSON.stringify(data, null, 2) + "\n");
 ' "$METADATA" "$COMMIT" "$ORIGIN" "$SOURCE_LABEL" "$REF" "$VERSION" "$PACKAGE_MANAGER" "$NODE_ENGINE"
-# The package carries the helpers that install it (see t3code-forgejo.mjs install).
-HELPERS="$SNAPSHOT/apps/server/helpers"
-mkdir -p -- "$HELPERS/scripts" "$HELPERS/config"
-cp -p -- "$SNAPSHOT"/scripts/t3code-* "$HELPERS/scripts/"
-cp -pR -- "$SNAPSHOT/config/t3code" "$HELPERS/config/"
-printf '%s\n' "$COMMIT" >"$HELPERS/SOURCE_COMMIT"
+# The package carries the helpers that install it (see t3code-forgejo.mjs install),
+# if they keep a copy of themselves: an older installer would link the updater
+# into the unpacked package, which is deleted after the install.
+if grep -Fq 'local/share/$prefix-helpers' "$SNAPSHOT/scripts/t3code-install"; then
+  HELPERS="$SNAPSHOT/apps/server/helpers"
+  mkdir -p -- "$HELPERS/scripts" "$HELPERS/config"
+  cp -p -- "$SNAPSHOT"/scripts/t3code-* "$HELPERS/scripts/"
+  cp -pR -- "$SNAPSHOT/config/t3code" "$HELPERS/config/"
+  printf '%s\n' "$COMMIT" >"$HELPERS/SOURCE_COMMIT"
+fi
 (cd -- "$SNAPSHOT" && node --input-type=module -e '
   import fs from "node:fs";
   import { createRequire } from "node:module";
@@ -327,7 +331,11 @@ printf '%s\n' "$COMMIT" >"$HELPERS/SOURCE_COMMIT"
     type: server.type,
     version: server.version,
     engines: server.engines,
-    files: Array.from(new Set([...(server.files ?? []), "t3code-build.json", "helpers"])),
+    files: Array.from(new Set([
+      ...(server.files ?? []),
+      "t3code-build.json",
+      ...(fs.existsSync("apps/server/helpers") ? ["helpers"] : []),
+    ])),
     dependencies,
     optionalDependencies: lifted.optionalDependencies,
     overrides,
@@ -344,11 +352,14 @@ echo "Packing T3 CLI npm artifact..." >&2
 mapfile -t PACKED < <(find "$PACK_DIR" -maxdepth 1 -type f -name '*.tgz' -print)
 [[ ${#PACKED[@]} -eq 1 ]] || die "Expected one npm tarball, found ${#PACKED[@]}."
 tar -tzf "${PACKED[0]}" >"$TEMP_DIR/package-contents"
-for member in package/package.json package/t3code-build.json package/helpers/scripts/t3code-install \
+for member in package/package.json package/t3code-build.json \
   package/dist/bin.mjs package/dist/claude-history-worker.mjs package/dist/client/index.html; do
   grep -Fqx -- "$member" "$TEMP_DIR/package-contents" ||
     die "Packed artifact is missing required file: $member"
 done
+[[ ! -d $SNAPSHOT/apps/server/helpers ]] ||
+  grep -Fqx -- package/helpers/scripts/t3code-install "$TEMP_DIR/package-contents" ||
+  die "Packed artifact is missing its install helpers."
 
 echo "Checking the package in an isolated npm installation..." >&2
 SMOKE_DIR="$TEMP_DIR/smoke"
