@@ -11,7 +11,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -430,6 +429,27 @@ printf 'systemctl' >> "$MOCK_LOG"; printf ' %q' "$@" >> "$MOCK_LOG"; printf '\\n
         )
         self.assertNotIn("npm", self.commands())
         self.assertNotIn("systemctl", self.commands())
+
+    def test_install_keeps_a_copy_of_its_helpers_for_the_next_update(self) -> None:
+        artifact = Path(self.temp.name) / "package.tgz"
+        artifact.write_bytes(b"package")
+        (self.root / "SOURCE_COMMIT").write_text("b" * 40 + "\n")
+        helpers = self.home / ".local/share/t3code-helpers"
+        (helpers / "scripts").mkdir(parents=True)
+        (helpers / "scripts/t3code-stale").write_text("from an older install")
+
+        result = self.run_install("--package", str(artifact), "--build-id", "git-one")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        link = self.home / ".local/bin/t3code-update"
+        self.assertEqual(link.readlink(), helpers / "scripts/t3code-update")
+        self.assertEqual(
+            link.read_bytes(), (self.root / "scripts/t3code-update").read_bytes()
+        )
+        self.assertTrue(os.access(helpers / "scripts/t3code-install", os.X_OK))
+        self.assertEqual((helpers / "SOURCE_COMMIT").read_text(), "b" * 40 + "\n")
+        self.assertTrue((helpers / "config/t3code/t3code.service").is_file())
+        self.assertFalse((helpers / "scripts/t3code-stale").exists())
 
 
 if __name__ == "__main__":

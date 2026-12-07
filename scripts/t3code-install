@@ -12,9 +12,10 @@ An instance is one T3 server with its own names. Without --instance:
 ~/.config/t3code/service.env, t3code.service, ~/.local/share/t3code, port 3773
 and the helpers t3code-run, t3code-pair and t3code-update. --instance NAME:
 ~/.config/t3code-NAME/, t3code-NAME.service, ~/.local/share/t3code-NAME and
-t3code-NAME-run, -pair and -update. A named instance installs only packages
-(--package), and its first install needs T3CODE_PORT, a port no other
-instance uses.
+t3code-NAME-run, -pair and -update. Each install copies the helpers it runs
+from to ~/.local/share/<prefix>-helpers, where <prefix>-update then points.
+A named instance installs only packages (--package), and its first install
+needs T3CODE_PORT, a port no other instance uses.
 
 First install overrides: T3CODE_HOST, T3CODE_PORT, T3CODE_ORIGIN,
 T3CODE_BASE, T3CODE_WORKDIR, T3CODE_NODE (absolute node executable).
@@ -58,6 +59,7 @@ config_dir="$HOME/.config/$prefix"
 unit="$prefix.service"
 bin_dir="$HOME/.local/bin"
 unit_dir="$HOME/.config/systemd/user"
+helpers="$HOME/.local/share/$prefix-helpers"
 # Installs and uninstalls are serialized across instances, so two installs
 # cannot claim the same port or state folder.
 install -d "$HOME/.config"
@@ -73,6 +75,7 @@ if ((uninstall)); then
     systemctl --user disable --now "$unit" || { echo "Could not stop $unit; nothing was removed." >&2; exit 1; }
   fi
   rm -f -- "$unit_dir/$unit" "$bin_dir/$prefix-run" "$bin_dir/$prefix-pair" "$bin_dir/$prefix-update"
+  rm -rf -- "$helpers"
   systemctl --user daemon-reload
   systemctl --user reset-failed "$unit" 2>/dev/null || true
   # Only the files the helpers write; anything else stays, and so does the folder then.
@@ -162,10 +165,23 @@ for name in T3CODE_BUILD_ID T3CODE_NODE T3CODE_ENTRY T3CODE_HOST T3CODE_PORT T3C
   printf '%s=%q\n' "$name" "${!name}"
 done > "$env_tmp"
 install -d "$bin_dir" "$unit_dir"
+# Keep a copy of these helpers, which may run from a package about to be deleted:
+# the next update starts from the helpers of the latest install.
+if [[ $(realpath -- "$repo") != "$(realpath -m -- "$helpers")" ]]; then
+  rm -rf -- "$helpers.new"
+  install -d "$helpers.new/scripts" "$helpers.new/config"
+  cp -p -- "$repo"/scripts/t3code-* "$helpers.new/scripts/"
+  chmod 755 -- "$helpers.new"/scripts/t3code-*
+  cp -pR -- "$repo/config/t3code" "$helpers.new/config/"
+  if [[ -f $repo/SOURCE_COMMIT ]]; then cp -p -- "$repo/SOURCE_COMMIT" "$helpers.new/"; fi
+  # Replace rather than overwrite: a running t3code-update still reads the old files.
+  rm -rf -- "$helpers"
+  mv -- "$helpers.new" "$helpers"
+fi
 # The helpers find their instance from their own names.
 install -m 755 "$repo/scripts/t3code-run" "$bin_dir/$prefix-run"
 install -m 755 "$repo/scripts/t3code-pair" "$bin_dir/$prefix-pair"
-ln -sfn "$repo/scripts/t3code-update" "$bin_dir/$prefix-update"
+ln -sfn "$helpers/scripts/t3code-update" "$bin_dir/$prefix-update"
 # A named instance is pinned to its own release line, so a client on another
 # line must not be able to update it from the app.
 if [[ -z $instance ]]; then

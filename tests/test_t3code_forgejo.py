@@ -141,6 +141,24 @@ else:
         self.assertIn("Pass --yes", result.stderr)
         self.assertEqual(self.calls(), [])
 
+    def test_install_runs_the_installer_the_package_ships(self) -> None:
+        # Without shipped helpers, the local installer (which fails in tests) runs.
+        result = self.run_cli("install", "--yes", "--registry", REGISTRY)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Service installation forbidden in tests", result.stderr)
+
+        record = self.root / "installer-args"
+        installer = f"#!/bin/sh\necho \"$@\" > '{record}'\n".encode()
+        shipped = self.root / "shipped.tgz"
+        with tarfile.open(shipped, "w:gz") as archive:
+            entry = tarfile.TarInfo("package/helpers/scripts/t3code-install")
+            entry.size = len(installer)
+            archive.addfile(entry, io.BytesIO(installer))
+        self.env["MOCK_ARTIFACT"] = str(shipped)
+        result = self.run_cli("install", "--yes", "--registry", REGISTRY)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(record.read_text(), rf"^--package \S+/t3-custom\.tgz --build-id {VERSION}$")
+
 
     def prepare_source_build(self) -> None:
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
