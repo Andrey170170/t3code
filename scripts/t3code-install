@@ -50,6 +50,10 @@ if [[ -n $instance ]]; then
   [[ $instance =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || {
     echo "Invalid instance name: $instance" >&2; exit 2;
   }
+  # t3code-NAME is the default state folder, so it must never be a helpers folder.
+  [[ $instance != helpers && $instance != *-helpers ]] || {
+    echo "Instance names ending in helpers are reserved: $instance" >&2; exit 2;
+  }
   prefix="t3code-$instance"
 else
   prefix="t3code"
