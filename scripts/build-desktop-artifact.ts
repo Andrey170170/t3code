@@ -1064,9 +1064,10 @@ export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type)
   ];
 }
 
-// Native Windows builds also ship the prepared server compile cache (~14 files and growing)
-// that cross-packaged CI builds skip.
-export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 112;
+// Native Windows builds also ship the prepared server compile cache, one file per server chunk
+// loaded at startup. It grows with upstream's bundle splitting, so the budget skips it.
+export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 176;
+const WINDOWS_SERVER_COMPILE_CACHE_DIR = "server-compile-cache";
 export const WINDOWS_SERVER_RESOURCE_SOURCE_DIR = "apps/desktop/prod-resources/windows-server";
 export const WINDOWS_SERVER_EXTRA_RESOURCES = [
   {
@@ -3282,7 +3283,10 @@ function collectUnpackedAsarFiles(
   return output;
 }
 
-const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(function* (root: string) {
+const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(function* (
+  root: string,
+  skippedDirectories: ReadonlyArray<string>,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const pendingDirectories = [root];
@@ -3296,7 +3300,7 @@ const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(functio
       const entryPath = path.join(directory, entry);
       const stat = yield* fs.stat(entryPath);
       if (stat.type === "Directory") {
-        pendingDirectories.push(entryPath);
+        if (!skippedDirectories.includes(entryPath)) pendingDirectories.push(entryPath);
       } else if (stat.type === "File") {
         count += 1;
       }
@@ -3613,7 +3617,9 @@ export const validateWindowsPackagedPayload = Effect.fn(
     }
   }
 
-  const fileCount = yield* countPayloadFiles(packagedAppDir);
+  const fileCount = yield* countPayloadFiles(packagedAppDir, [
+    path.join(resourcesDir, WINDOWS_SERVER_COMPILE_CACHE_DIR),
+  ]);
   if (fileCount > fileLimit) {
     return yield* new WindowsPackagedPayloadValidationError({
       reason: "file-limit-exceeded",
