@@ -172,8 +172,13 @@ schema.
 `scripts/t3code-install --instance NAME --uninstall` removes a named
 instance's service, helpers and configuration and keeps its state folder.
 
-These helpers were ported from `~/dotfiles`. Existing dotfiles entry points are
-unchanged until installation from this repository replaces the updater link.
+Each package ships the helpers of its commit (`helpers/` in the package, with
+`SOURCE_COMMIT`), and a Forgejo install runs the installer the package ships,
+so an installer fix takes effect on the update that carries it. The install
+then copies those helpers to `~/.local/share/t3code-helpers` (or
+`t3code-NAME-helpers`), where `t3code-update` points, so the next update starts
+from the latest install rather than from a checkout. A package older than this
+installs with the helpers that fetched it.
 
 Upstream 0.0.41 and later ship executable archives, while this fork's Forgejo
 channel retains the Node-based npm package and the service helpers above.

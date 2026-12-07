@@ -329,8 +329,11 @@ mkdir -p "$CONFIG_DIR"
 exec 8>"$CONFIG_DIR/update.lock"
 flock -n 8 || die "Another T3 update is in progress."
 
-if ! git -C "${REPO_ROOT}" diff --quiet -- "${VERSION_PATH}" ||
-  ! git -C "${REPO_ROOT}" diff --cached --quiet -- "${VERSION_PATH}"; then
+# The installed helper copy (see t3code-install --help) is no checkout.
+if git -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1 && {
+  ! git -C "${REPO_ROOT}" diff --quiet -- "${VERSION_PATH}" ||
+    ! git -C "${REPO_ROOT}" diff --cached --quiet -- "${VERSION_PATH}"
+}; then
   die "${VERSION_PATH} has staged or unstaged changes; resolve them before updating."
 fi
 

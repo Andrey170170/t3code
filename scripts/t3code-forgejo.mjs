@@ -241,14 +241,30 @@ try {
       );
       const tarball = NodeFS.realpathSync(NodePath.join(output, packed[0].filename));
       console.log(tarball);
-      if (command === "install")
-        run(NodePath.join(root, "scripts/t3code-install"), [
-          ...(instance ? ["--instance", instance] : []),
-          "--package",
-          tarball,
-          "--build-id",
-          version,
-        ]);
+      if (command === "install") {
+        // A build installs with the helpers it ships, so an installer fix applies to
+        // the update that carries it. Builds that ship none install with these.
+        const unpacked = NodePath.join(temporary, "unpacked");
+        NodeFS.mkdirSync(unpacked);
+        const shipped =
+          NodeChildProcess.spawnSync("tar", ["-xzf", tarball, "-C", unpacked, "package/helpers"], {
+            stdio: "ignore",
+          }).status === 0;
+        const helpers = shipped ? NodePath.join(unpacked, "package/helpers") : root;
+        // Not from the helpers folder, which the installer replaces.
+        run(
+          "bash",
+          [
+            NodePath.join(helpers, "scripts/t3code-install"),
+            ...(instance ? ["--instance", instance] : []),
+            "--package",
+            tarball,
+            "--build-id",
+            version,
+          ],
+          { cwd: temporary },
+        );
+      }
     }
   }
 } finally {
