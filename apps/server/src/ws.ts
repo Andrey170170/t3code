@@ -397,6 +397,7 @@ export const withLateConfigDiscovery = <E, R>(
   remoteOpenTargets: Pick<RemoteOpenTargets.RemoteOpenTargets["Service"], "resolveTargets">,
   directEndpoints: Pick<DirectEndpoints.DirectEndpoints["Service"], "resolve">,
   environmentLabel: Effect.Effect<string>,
+  scratchRoot: Effect.Effect<Option.Option<string>>,
   options?: {
     readonly discoveryDeltas?: boolean;
     readonly availableUpdateVersions?: Stream.Stream<string | undefined>;
@@ -460,11 +461,24 @@ export const withLateConfigDiscovery = <E, R>(
     Stream.map((version) => ({ type: "availableUpdateChanged" as const, version })),
   );
 
+  // A Git check that timed out during the snapshot left scratch off; deliver it once Git answers.
+  const lateScratchRoot =
+    config.scratchWorkspaceRoot === undefined
+      ? Stream.fromEffect(scratchRoot).pipe(
+          Stream.catchCause(() => Stream.empty),
+          Stream.filter(Option.isSome),
+          Stream.map((root) => ({ type: "scratchRootResolved" as const, root: root.value })),
+        )
+      : Stream.empty;
+
   return Stream.merge(
     labelledUpdates,
     Stream.merge(
       lateEditorConfig,
-      Stream.merge(lateRemoteOpenTargets, Stream.merge(lateDirectEndpoints, availableUpdates)),
+      Stream.merge(
+        lateRemoteOpenTargets,
+        Stream.merge(lateDirectEndpoints, Stream.merge(lateScratchRoot, availableUpdates)),
+      ),
     ),
   ).pipe(
     Stream.mapAccum(
@@ -531,6 +545,10 @@ export const withLateConfigDiscovery = <E, R>(
                   : { version: 1, type: "snapshot", config: next },
               ],
             ];
+          }
+          case "scratchRootResolved": {
+            const next = { ...current, scratchWorkspaceRoot: event.root };
+            return [next, [{ version: 1, type: "snapshot", config: next }]];
           }
           case "keybindingsUpdated":
             return [{ ...current, ...event.payload }, [event]];
@@ -646,7 +664,10 @@ function withoutWorkspaceSnapshots(
     return catalogDigests
       ? {
           ...provider,
-          slashCommands: [],
+          // Kept so clients can offer compaction before they load the catalog.
+          slashCommands: provider.slashCommands
+            .filter(({ name }) => name === "compact")
+            .map(({ name }) => ({ name })),
           skills: [],
           catalogDigest: machineCatalogDigest(provider),
         }
@@ -3012,6 +3033,7 @@ export const layerWsRpc = (
                         runtimeMode: input.runtimeMode,
                         interactionMode: input.interactionMode,
                         workspaceStrategy,
+                        ...(input.group === undefined ? {} : { group: input.group }),
                         ...(input.initialMessage === undefined
                           ? {}
                           : {
@@ -4600,6 +4622,7 @@ export const layerWsRpc = (
                 { resolveTargets: () => remoteOpenTargets.resolveSettledTargets() },
                 { resolve: () => directDiscovery.settled },
                 serverEnvironment.getDescriptor.pipe(Effect.map((descriptor) => descriptor.label)),
+                managedFolders.settledScratchRoot,
                 {
                   discoveryDeltas: input.discoveryDeltas === true,
                   availableUpdateVersions: serverSelfUpdate.availableVersion,
