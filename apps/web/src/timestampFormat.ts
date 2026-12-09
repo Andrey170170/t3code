@@ -183,8 +183,10 @@ export function formatFullTimestamp(isoDate: string, timestampFormat: TimestampF
   );
 }
 
+/** Labels a date picked in the app's calendar, which is always Gregorian. */
 export function formatCalendarDate(date: Date): string {
   return date.toLocaleDateString(timestampLocale, {
+    calendar: "gregory",
     month: "short",
     day: "numeric",
     year: "numeric",
