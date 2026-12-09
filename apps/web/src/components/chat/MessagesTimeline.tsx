@@ -35,6 +35,7 @@ import {
   type RunAttemptId,
   type ServerProviderSkill,
   type RunId,
+  ThreadId,
 } from "@t3tools/contracts";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
@@ -122,7 +123,6 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import { TimelineMinimap } from "./TimelineMinimap";
 import {
-  type ForkFromRun,
   type TimelineRowSharedState,
   type TimelineRowActivityState,
   TimelineRowCtx,
@@ -323,8 +323,10 @@ interface MessagesTimelineProps {
     readonly open?: () => void;
   } | null;
   workflowOpening?: WorkflowOpening | null;
-  /** Omit where forking is unavailable; rows then skip their fork-support lookups. */
-  onForkFromRun?: ForkFromRun;
+  onForkFromRun?: (input: {
+    readonly sourceThreadId: ThreadId;
+    readonly runId: RunId;
+  }) => Promise<void>;
   supportsConversationRollback: boolean;
   threadStartCheckpointAvailable?: boolean;
   availableRevertTurnCounts?: ReadonlyMap<RunId | null, number> | undefined;
