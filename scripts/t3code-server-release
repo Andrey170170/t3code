@@ -62,7 +62,8 @@ build() {
   local commit
   commit=$(git -C "$repo" rev-parse --verify "$ref^{commit}") || die "Unknown ref: $ref"
 
-  local work snap
+  local snap
+  # Global, so the exit trap still sees it after this function returns.
   work=$(mktemp -d "${TMPDIR:-/tmp}/t3code-server-release.XXXXXX")
   trap 'rm -rf -- "$work"' EXIT
   snap=$work/source
