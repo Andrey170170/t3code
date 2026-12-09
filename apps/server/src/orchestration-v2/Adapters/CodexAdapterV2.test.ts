@@ -35,15 +35,14 @@ import {
 import { assert, describe, it } from "@effect/vitest";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexReplay from "effect-codex-app-server/replay";
-import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as CodexError from "effect-codex-app-server/errors";
+import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 import { resolveAttachmentPathById } from "../../attachmentStore.ts";
 import * as Fiber from "effect/Fiber";
@@ -71,7 +70,6 @@ import * as Orchestrator from "../Orchestrator.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
@@ -297,40 +295,6 @@ describe("CodexAdapterV2 runtime policy", () => {
       });
       assert.isDefined(withT3.additionalContext?.["t3_code_runtime"]);
     }),
-  );
-});
-
-describe("CodexAdapterV2 process spawning", () => {
-  it.live("reports the app-server process exiting to the factory's caller", () =>
-    Effect.gen(function* () {
-      const factory = yield* CodexAdapterV2.CodexAppServerClientFactory.pipe(
-        Effect.provide(
-          CodexAdapterV2.layerAppServerClientFactory.pipe(
-            Layer.provide(Layer.mock(PortScanner.PortDiscovery)({ trackAgent: () => () => {} })),
-          ),
-        ),
-        Effect.provideService(
-          ProviderEventLoggers.ProviderEventLoggers,
-          ProviderEventLoggers.NoOpProviderEventLoggers,
-        ),
-      );
-      // `true app-server ...` exits at once, like a crashed or killed app-server.
-      const client = yield* factory.open({
-        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
-        threadId: ThreadId.make("thread-exit"),
-        providerSessionId: ProviderSessionId.make("provider-session-exit"),
-        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
-        settings: { ...DEFAULT_CODEX_SETTINGS, binaryPath: "true" },
-        environment: { PATH: (yield* HostProcess.Environment).PATH ?? "/usr/bin:/bin" },
-      });
-      const error = yield* client.awaitTermination.pipe(Effect.flip);
-      assert.equal(error._tag, "CodexAppServerProcessExitedError");
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-      Effect.provideService(HostProcess.Platform, "linux"),
-      Effect.provideService(SpawnExecutableResolution, (command) => command),
-    ),
   );
 });
 
@@ -967,41 +931,19 @@ function withReplayRequestId(
 
 describe("CodexAdapterV2 process exit", () => {
   it.effect.each([
-    { exit: "numeric", state: "idle" },
-    { exit: "SIGKILL", state: "idle" },
-    { exit: "numeric", state: "running" },
-    { exit: "SIGKILL", state: "running" },
-    { exit: "numeric", state: "goal-hold" },
-  ] as const)("ends the shared session after $exit ($state)", ({ exit, state }) =>
+    { exit: "numeric", active: false },
+    { exit: "SIGKILL", active: true },
+  ] as const)("retires the shared session after $exit (active turn: $active)", ({ exit, active }) =>
     Effect.gen(function* () {
-      const scenario = `process-exit-${exit}-${state}`;
+      const scenario = `process-exit-${exit}-${active}`;
       const nativeThreadId = `native-${scenario}`;
       const nativeTurnId = `turn-${scenario}`;
       const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
       const emit = (frame: unknown) =>
         Queue.offer(input, new TextEncoder().encode(JSON.stringify(frame) + "\n"));
-      const emitGoal = (turnId: string | null, tokensUsed: number) =>
-        emit({
-          method: "thread/goal/updated",
-          params: {
-            threadId: nativeThreadId,
-            turnId,
-            goal: {
-              threadId: nativeThreadId,
-              objective: "Ship the feature",
-              status: "active",
-              tokenBudget: null,
-              tokensUsed,
-              timeUsedSeconds: 3,
-              createdAt: 1782622440,
-              updatedAt: 1782622450,
-            },
-          },
-        });
       const outputEnded = yield* Deferred.make<void>();
       const turnStarted = yield* Deferred.make<void>();
       const turnCompleted = yield* Deferred.make<void>();
-      const goalAccounted = yield* Deferred.make<void>();
       const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
       const preamble = withConfigReadBeforeTurnStart(
         codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" }),
@@ -1073,10 +1015,7 @@ describe("CodexAdapterV2 process exit", () => {
                 ? Deferred.succeed(turnStarted, undefined)
                 : event.type === "turn.terminal"
                   ? Deferred.succeed(turnCompleted, undefined)
-                  : event.type === "provider_thread.updated" &&
-                      event.providerThread.goal?.tokensUsed === 11
-                    ? Deferred.succeed(goalAccounted, undefined)
-                    : Effect.void,
+                  : Effect.void,
             ),
           ),
         ),
@@ -1104,8 +1043,7 @@ describe("CodexAdapterV2 process exit", () => {
         },
       });
       yield* Deferred.await(turnStarted);
-      if (state === "goal-hold") yield* emitGoal(nativeTurnId, 10);
-      if (state !== "running") {
+      if (!active) {
         yield* emit({
           method: "turn/completed",
           params: {
@@ -1113,18 +1051,10 @@ describe("CodexAdapterV2 process exit", () => {
             turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
           },
         });
-      }
-      if (state === "idle") {
         yield* Deferred.await(turnCompleted);
         assert.isTrue(
           events.some((event) => event.type === "turn.terminal" && event.status === "completed"),
         );
-      }
-      if (state === "goal-hold") {
-        // The run stays open through the continuation grace, which the test clock never reaches.
-        yield* emitGoal(null, 11);
-        yield* Deferred.await(goalAccounted);
-        assert.isFalse(events.some((event) => event.type === "turn.terminal"));
       }
 
       yield* Queue.end(input);
@@ -1134,17 +1064,6 @@ describe("CodexAdapterV2 process exit", () => {
       assert.strictEqual(rpcError, terminationError);
       // Without the fix the stream never ends, so this waits until the project timeout.
       const readerExit = yield* Fiber.await(eventReader);
-      if (state === "idle") {
-        // An idle exit (such as the T3 server stopping Codex) retires the session as
-        // stopped, without recording an error on every thread that used it.
-        assert.isTrue(Exit.isSuccess(readerExit));
-        const last = events.at(-1);
-        assert.equal(
-          last?.type === "provider_session.updated" ? last.providerSession.status : undefined,
-          "stopped",
-        );
-        return;
-      }
       // A failure, not a clean end, carries the Codex error into the session's lastError.
       assert.isTrue(
         Exit.isFailure(readerExit) &&

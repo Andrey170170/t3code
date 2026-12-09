@@ -2364,7 +2364,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         );
         const events = yield* Queue.unbounded<
           ProviderAdapter.ProviderAdapterV2Event,
-          ProviderAdapter.ProviderAdapterEventStreamError | Cause.Done
+          ProviderAdapter.ProviderAdapterEventStreamError
         >();
         const initialized = yield* Ref.make(false);
         // After a timeout the session is retiring; waiters must not re-send to the hung app-server.
@@ -2457,6 +2457,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const rejectIfRetired = Effect.suspend(() =>
           retired ? Effect.fail(new CodexAppServerRetiredError()) : Effect.void,
         );
+        yield* client.awaitTermination.pipe(Effect.catch(retireAppServer), Effect.forkScoped);
         // The outcome of an unanswered request is unknown, so it fails rather than retries.
         const withAppServerDeadline =
           (method: string) =>
@@ -8847,56 +8848,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ),
         };
 
-        const hasPendingBackgroundWork = Effect.gen(function* () {
-          for (const items of (yield* Ref.get(runningCommandItemsByTurn)).values()) {
-            if (items.size > 0) {
-              return true;
-            }
-          }
-          for (const items of (yield* Ref.get(runningDynamicToolsByTurn)).values()) {
-            if (items.size > 0) {
-              return true;
-            }
-          }
-          if ((yield* Ref.get(pendingMcpAppCaptures)).size > 0) {
-            return true;
-          }
-          for (const state of imageTurns.values()) {
-            if (state.running.size > 0 || state.saved.size > 0) return true;
-          }
-          for (const subagent of (yield* Ref.get(subagentThreads)).values()) {
-            if (subagent.task.status === "running") {
-              return true;
-            }
-          }
-          return false;
-        });
-
-        // Queue.fail lets readers drain buffered notifications before the dead process retires.
-        // An idle exit (the app-server stopped with the T3 server) ends the session as stopped,
-        // with no thread error. Open background work or a goal held between turns is not idle:
-        // only the failure ends it.
-        yield* client.awaitTermination.pipe(
-          Effect.catch((cause) =>
-            Effect.gen(function* () {
-              const working =
-                (yield* Ref.get(activeTurns)).size > 0 ||
-                (yield* Ref.get(pendingRootTurns)).size > 0 ||
-                goalHolds.size > 0 ||
-                (yield* hasPendingBackgroundWork);
-              if (working) return yield* retireAppServer(cause);
-              retired = true;
-              yield* Queue.offer(events, {
-                type: "provider_session.updated",
-                driver: CODEX_PROVIDER,
-                providerSession: { ...session, status: "stopped", updatedAt: yield* DateTime.now },
-              });
-              return yield* Queue.end(events);
-            }),
-          ),
-          Effect.forkScoped,
-        );
-
         // turn/steer carries no settings, and the turns Codex starts on its own reuse the thread's.
         const applyServiceTier = Effect.fn("CodexAdapterV2.applyServiceTier")(function* (
           threadId: string,
@@ -8933,13 +8884,36 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           get providerSession() {
             return withStartupPhase(session);
           },
-          events: Stream.fromQueue(events),
+          events: Stream.fromEffectRepeat(Queue.take(events)),
           canReuseContextUsage: canReuseCodexContextUsage,
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
           // Exec sessions, background terminals and subagents all live in the app-server process.
           backgroundTasksEndWithProcess: true,
           // Idle release can beat delayed subagent resumes: Codex reports them completed between turns with no resume-expected signal.
-          hasPendingBackgroundWork,
+          hasPendingBackgroundWork: Effect.gen(function* () {
+            for (const items of (yield* Ref.get(runningCommandItemsByTurn)).values()) {
+              if (items.size > 0) {
+                return true;
+              }
+            }
+            for (const items of (yield* Ref.get(runningDynamicToolsByTurn)).values()) {
+              if (items.size > 0) {
+                return true;
+              }
+            }
+            if ((yield* Ref.get(pendingMcpAppCaptures)).size > 0) {
+              return true;
+            }
+            for (const state of imageTurns.values()) {
+              if (state.running.size > 0 || state.saved.size > 0) return true;
+            }
+            for (const subagent of (yield* Ref.get(subagentThreads)).values()) {
+              if (subagent.task.status === "running") {
+                return true;
+              }
+            }
+            return false;
+          }),
           // Untraced: the run's event stream calls this once per provider event.
           hasPendingBackgroundWorkForThread: Effect.fnUntraced(function* (providerThread) {
             const contexts = [
