@@ -22,7 +22,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { resolveServerInstallation } from "../cli/invocation.ts";
 import { readAlwaysOn } from "../cloud/alwaysOn.ts";
 import { readAgentActivityPublishingActive } from "../cloud/config.ts";
-import { HOST_UPDATE_COMMAND_ENV, resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
+import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
@@ -209,12 +209,9 @@ export const make = Effect.gen(function* () {
   ).pipe(Effect.forkScoped);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const launcher = yield* resolveServiceLauncherMode();
-  const hostUpdateCommand =
-    ((yield* HostProcess.Environment)[HOST_UPDATE_COMMAND_ENV] ?? "").trim() !== "";
   const serverSelfUpdate = resolveServerSelfUpdateCapability({
     desktopManaged: serverConfig.mode === "desktop",
     launcherManaged: launcher.managed,
-    hostUpdateCommand,
   });
   const serverInstallation = serverSelfUpdate === null ? yield* resolveServerInstallation : null;
   // The desktop reports whether it can install updates; requests travel over its control fd.
@@ -306,10 +303,7 @@ export const make = Effect.gen(function* () {
       ...(serverSelfUpdate === "boot-service" || desktopAppUpdate
         ? { serverSelfUpdateProgress: true }
         : {}),
-      // A host updater installs in one step after it detaches, so it has no staging.
-      ...(serverSelfUpdate === "boot-service" && !hostUpdateCommand
-        ? { serverUpdateStaging: true }
-        : {}),
+      ...(serverSelfUpdate === "boot-service" ? { serverUpdateStaging: true } : {}),
       ...(desktopAppUpdate ? { desktopAppUpdate: true, desktopAppChannelSwitch: true } : {}),
       serverBrowser: true,
       peerLinks: true,

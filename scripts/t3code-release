@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Releases the server package, the Windows desktop app and the Android app to
+# Releases the server archive, the Windows desktop app and the Android app to
 # Forgejo under one version; see docs/operations/forgejo-packages.md.
 #
 # The release runs in a systemd user unit, so it outlives the shell or agent
@@ -12,15 +12,15 @@ Usage: npm run release:forgejo [-- --ref REF]
        scripts/t3code-release --wait [--ref REF]
 
 Publishes committed source (REF, default HEAD; the checkout must be clean
-without --ref) as the next numbered server package, then builds and publishes
+without --ref) as the next numbered server archive, then builds and publishes
 the desktop and Android apps from the same commit under that version.
 
 It starts the systemd user unit t3code-release-<commit> and returns; --wait
 waits for that unit to end and reports what was released. The output goes to
 ~/.local/state/t3code-release/<commit>/log, next to the published server
-artifact (artifact/package.tgz and build.json).
+artifact (artifact/: the archive, SHA256SUMS and version).
 
-The server package is published first and is never withdrawn. When a client
+The server archive is published first and is never withdrawn. When a client
 build fails or the run stops, the same command finishes it: what is already
 published is skipped, and the clients are built under the recorded version.
 HELP
@@ -39,43 +39,24 @@ while (($#)); do
   esac
 done
 
-if [[ $mode == start ]]; then
-  # The builder's check resolves the commit and refuses a dirty checkout without --ref.
-  commit=$("$repo/scripts/t3code-build" --source "$repo" ${ref:+--ref "$ref"} --check | sed -n 's/^commit=//p')
-else
-  commit=$(git -C "$repo" rev-parse --verify "${ref:-HEAD}^{commit}")
+if [[ $mode == start && -z $ref && -n $(git -C "$repo" status --porcelain) ]]; then
+  echo "The checkout has uncommitted changes; commit them or pass --ref." >&2
+  exit 1
 fi
+commit=$(git -C "$repo" rev-parse --verify "${ref:-HEAD}^{commit}")
 [[ -n $commit ]] || { echo "Could not resolve the commit to release." >&2; exit 1; }
 state="${XDG_STATE_HOME:-$HOME/.local/state}/t3code-release/$commit"
 unit="t3code-release-${commit:0:12}"
-forgejo="$repo/scripts/t3code-forgejo.mjs"
-
-# Publishes the server package into $state/artifact. An artifact an earlier run built
-# is recorded when its upload already went through, and published as is otherwise, so
-# a run stopped mid-upload does not take a second version number.
+server="$repo/scripts/t3code-server-release"
+# Builds the server archive into $state/artifact once, then publishes it. Publishing again
+# skips files already uploaded, so a run stopped mid-upload keeps its version number.
 publish_server() {
-  local built
-  if [[ -s $state/artifact/build.json ]]; then
-    built=$(node -p 'require(process.argv[1]).version' "$state/artifact/build.json")
-    rm -rf -- "$state/check"
-    if node "$forgejo" download --version "$built" --output "$state/check" >/dev/null 2>&1; then
-      local same=0
-      cmp -s "$state/check/t3-$built.tgz" "$state/artifact/package.tgz" && same=1
-      rm -rf -- "$state/check"
-      ((same)) && return
-      # The number holds another build, so this commit is rebuilt under the next one.
-    else
-      rm -rf -- "$state/check"
-      # Missing, or the read failed. Publishing refuses an existing version, so a failed
-      # read after the upload went through stops the run here rather than taking a new number.
-      node "$forgejo" publish --artifact "$state/artifact"
-      return
-    fi
+  if [[ ! -s $state/artifact/version ]]; then
+    rm -rf -- "$state/artifact"
+    "$server" build --ref "$commit" --output "$state/artifact"
   fi
-  rm -rf -- "$state/artifact"
-  node "$forgejo" publish --ref "$commit" --output "$state/artifact"
+  "$server" publish "$state/artifact"
 }
-
 # Reports what is published from this commit; fails while anything is missing.
 summary() {
   local part released=(server) missing=()
@@ -97,13 +78,13 @@ case $mode in
     echo "== $(date -Is) releasing $commit"
     if [[ ! -s $state/version ]]; then
       publish_server
-      node -p 'require(process.argv[1]).version' "$state/artifact/build.json" >"$state/version"
+      cp -- "$state/artifact/version" "$state/version"
     fi
     version=$(<"$state/version")
     # The feeds hold one version each: clients of a release a newer one has replaced
     # would downgrade them and split desktop from Android.
     if [[ ! -e $state/desktop || ! -e $state/android ]]; then
-      latest=$(node "$forgejo" check | sed -n 's/^t3@\([^ ]*\) .*/\1/p')
+      latest=$("$server" latest)
       if [[ $latest != "$version" ]]; then
         echo "Not publishing clients for $version: Forgejo's newest release is now ${latest:-unknown}."
         summary
@@ -132,7 +113,7 @@ case $mode in
       pass=()
       # Everything the release scripts read from the caller's environment.
       for name in PATH HOME PACKAGE_FOGEJO_TOKEN_FILE XDG_STATE_HOME SSH_AUTH_SOCK \
-        T3CODE_REGISTRY T3CODE_WINDOWS_BUILD_HOST T3CODE_ANDROID_BUILD_HOME \
+        T3CODE_WINDOWS_BUILD_HOST T3CODE_ANDROID_BUILD_HOME \
         T3CODE_ANDROID_KEYSTORE_DIR; do
         [[ -v $name ]] && pass+=(-E "$name")
       done

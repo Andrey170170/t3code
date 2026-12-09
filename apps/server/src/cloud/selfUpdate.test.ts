@@ -7,14 +7,12 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
-import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { beforeEach, vi } from "vite-plus/test";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
@@ -24,23 +22,6 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 import * as ServerSelfUpdate from "./selfUpdate.ts";
-
-const release = vi.hoisted(() => ({ version: "0.0.42" }));
-vi.mock("../../package.json", async (importOriginal) => {
-  const original = await importOriginal<{ default: typeof import("../../package.json") }>();
-  return {
-    ...original,
-    default: {
-      ...original.default,
-      get version() {
-        return release.version;
-      },
-    },
-  };
-});
-beforeEach(() => {
-  release.version = "0.0.42";
-});
 
 interface HarnessOptions {
   readonly mode?: "web" | "desktop";
@@ -53,13 +34,6 @@ interface HarnessOptions {
   readonly httpClient?: HttpClient.HttpClient;
   readonly requestUpdate?: ServiceLauncherClient.ServiceLauncherClient["Service"]["requestUpdate"];
   readonly desktopAppUpdate?: DesktopAppUpdate.DesktopAppUpdate["Service"];
-  /** `stderr` is what the host update command fails with; it succeeds when
-      omitted. `latest` is what its `--latest` lookup prints. */
-  readonly hostUpdate?: {
-    readonly command: string;
-    readonly stderr?: string;
-    readonly latest?: string;
-  };
   readonly policy?: ManagedPolicyDocument;
 }
 
@@ -96,31 +70,6 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
   const runner = ProcessRunner.ProcessRunner.of({
     run: (input) =>
       Effect.gen(function* () {
-        if (input.command === options.hostUpdate?.command && input.args[0] === "--latest") {
-          return {
-            stdout: `${options.hostUpdate.latest ?? ""}\n`,
-            stderr: "",
-            code: ChildProcessSpawner.ExitCode(options.hostUpdate.latest === undefined ? 1 : 0),
-            timedOut: false,
-            stdoutTruncated: false,
-            stderrTruncated: false,
-            stdoutInvalidUtf8: false,
-            stderrInvalidUtf8: false,
-          };
-        }
-        if (input.command === options.hostUpdate?.command) {
-          order.push(`host-update ${input.args.join(" ")}`);
-          return {
-            stdout: "",
-            stderr: options.hostUpdate.stderr ?? "",
-            code: ChildProcessSpawner.ExitCode(options.hostUpdate.stderr === undefined ? 0 : 1),
-            timedOut: false,
-            stdoutTruncated: false,
-            stderrTruncated: false,
-            stdoutInvalidUtf8: false,
-            stderrInvalidUtf8: false,
-          };
-        }
         if (input.command === "busctl") {
           // No user bus: the unit directory falls back to XDG_CONFIG_HOME or ~/.config.
           return {
@@ -217,12 +166,6 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
     ),
     Effect.provideService(HostProcess.Platform, "linux"),
     Effect.provideService(HostProcess.Architecture, "x64"),
-    Effect.provideService(
-      HostProcess.Environment,
-      options.hostUpdate === undefined
-        ? {}
-        : { T3CODE_SELF_UPDATE_COMMAND: options.hostUpdate.command },
-    ),
     Effect.provide(
       Layer.merge(
         ServerConfig.layer({ ...config, mode: options.mode ?? "web" }),
@@ -234,86 +177,6 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
 });
 
 it.layer(NodeServices.layer)("server self update", (it) => {
-  it.effect("rejects upstream updates for Forgejo builds before download or service handoff", () =>
-    Effect.gen(function* () {
-      release.version = "0.0.42-forgejo.1";
-      for (const managed of [false, true]) {
-        const { selfUpdate, order } = yield* makeHarness({ managed });
-        const stages: string[] = [];
-        const error = yield* selfUpdate
-          .update({ targetVersion: "1.1.0" }, (stage) =>
-            Effect.sync(() => {
-              stages.push(stage);
-            }),
-          )
-          .pipe(Effect.flip);
-        expect(error.reason).toContain("t3code-update");
-        expect(stages).toEqual([]);
-        expect(order).toEqual([]);
-      }
-    }),
-  );
-
-  it.effect("hands a Forgejo build's update to the host update command", () =>
-    Effect.gen(function* () {
-      release.version = "0.0.42-forgejo.1";
-      const { selfUpdate, order } = yield* makeHarness({
-        managed: false,
-        hostUpdate: { command: "t3code-self-update" },
-      });
-      yield* selfUpdate.update({ targetVersion: "0.0.42-forgejo.2", stageOnly: true });
-      expect(order).toEqual([]);
-      expect(yield* selfUpdate.update({ targetVersion: "0.0.42-forgejo.2" })).toEqual({
-        targetVersion: "0.0.42-forgejo.2",
-        method: "boot-service",
-      });
-      expect(order).toEqual(["host-update 0.0.42-forgejo.2"]);
-    }),
-  );
-
-  it.effect("offers the host updater's newest version only when it is newer", () =>
-    Effect.gen(function* () {
-      release.version = "0.0.42-forgejo.2";
-      const newer = yield* makeHarness({
-        managed: false,
-        hostUpdate: { command: "t3code-self-update", latest: "0.0.42-forgejo.11" },
-      });
-      expect(
-        yield* newer.selfUpdate.availableVersion.pipe(
-          Stream.filter((version) => version !== undefined),
-          Stream.runHead,
-        ),
-      ).toEqual(Option.some("0.0.42-forgejo.11"));
-
-      const current = yield* makeHarness({
-        managed: false,
-        hostUpdate: { command: "t3code-self-update", latest: "0.0.42-forgejo.2" },
-      });
-      expect(yield* Stream.runHead(current.selfUpdate.availableVersion)).toEqual(
-        Option.some(undefined),
-      );
-    }),
-  );
-
-  it.effect("reports why the host update command refused, and allows a retry", () =>
-    Effect.gen(function* () {
-      const { selfUpdate, order } = yield* makeHarness({
-        managed: false,
-        hostUpdate: {
-          command: "t3code-self-update",
-          stderr: "npm notice\nt3@9.9.9 is not published.\n",
-        },
-      });
-      const attempt = selfUpdate.update({ targetVersion: "9.9.9" }).pipe(Effect.flip);
-      expect((yield* attempt).reason).toBe("t3@9.9.9 is not published.");
-      expect((yield* attempt).reason).toBe("t3@9.9.9 is not published.");
-      expect((yield* selfUpdate.update({ targetVersion: "custom" }).pipe(Effect.flip)).reason).toBe(
-        "'custom' is not an exact t3 version.",
-      );
-      expect(order).toEqual(["host-update 9.9.9", "host-update 9.9.9"]);
-    }),
-  );
-
   it.effect.each([{ asset: "checksums", status: 504 }])(
     "reports an HTTP $status downloading $asset and allows retry",
     ({ asset, status }) =>

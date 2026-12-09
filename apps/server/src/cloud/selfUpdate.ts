@@ -16,12 +16,12 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
-import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import { HttpClient } from "effect/http";
 
 import {
@@ -45,30 +45,17 @@ import {
   prunePinnedRuntimes,
 } from "./pinnedRuntime.ts";
 import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
+import { resolveForkReleaseVersion } from "./forkRelease.ts";
 import { runStagedServicePreflight } from "./servicePreflight.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import { decodeServiceUnit, isExactServiceVersion } from "./serviceProtocol.ts";
 
-const HOST_UPDATE_HANDOFF_TIMEOUT = Duration.minutes(1);
-const HOST_UPDATE_LATEST_TIMEOUT = Duration.seconds(30);
-const HOST_UPDATE_LATEST_INTERVAL = Duration.minutes(1);
-
-/**
- * Host updater (set by the Forgejo helpers). `<command> <version>` checks the version, starts
- * the install outside this service, and exits 0, or non-zero with the reason on stderr.
- * `<command> --latest` prints the newest installable version as its last stdout line.
- */
-export const HOST_UPDATE_COMMAND_ENV = "T3CODE_SELF_UPDATE_COMMAND";
-
 export function resolveServerSelfUpdateCapability(input: {
   readonly desktopManaged: boolean;
   readonly launcherManaged: boolean;
-  readonly hostUpdateCommand: boolean;
 }): ServerSelfUpdateCapability | null {
   if (input.desktopManaged) return "desktop-managed" as const;
-  // A host updater restarts the service into the new version, which is what
-  // clients expect of "boot-service".
-  return input.launcherManaged || input.hostUpdateCommand ? ("boot-service" as const) : null;
+  return input.launcherManaged ? ("boot-service" as const) : null;
 }
 
 export class ServerSelfUpdate extends Context.Service<
@@ -85,9 +72,8 @@ export class ServerSelfUpdate extends Context.Service<
       requestId: string,
       onHandoffAccepted?: () => Effect.Effect<void>,
     ) => Effect.Effect<never, ServerSelfUpdateError>;
-    /** The newest version the host updater offers, when it is newer than
-        this server. Emits the current answer, then each change; always
-        undefined without a host update command. */
+    /** The newest fork release when it is newer than this service-managed release build.
+        Emits the current answer, then each change; always undefined for other servers. */
     readonly availableVersion: Stream.Stream<string | undefined>;
   }
 >()("t3/cloud/selfUpdate/ServerSelfUpdate") {}
@@ -170,40 +156,33 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const releaseBaseUrl =
     mirror?.feedUrl ??
     Option.getOrUndefined(yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option));
-  const hostUpdateCommand =
-    ((yield* HostProcess.Environment)[HOST_UPDATE_COMMAND_ENV] ?? "").trim() || undefined;
   const inFlight = yield* Ref.make(false);
   const availableVersion = yield* SubscriptionRef.make<string | undefined>(undefined);
-  if (hostUpdateCommand !== undefined) {
-    yield* runner
-      .run({ command: hostUpdateCommand, args: ["--latest"], timeout: HOST_UPDATE_LATEST_TIMEOUT })
-      .pipe(
-        // A failed lookup keeps the last answer: an unreachable registry
-        // does not mean this server is current.
-        Effect.flatMap((result) => {
-          const latest = result.stdout.trim().split("\n").at(-1)?.trim() ?? "";
-          return result.code === 0 && isExactServiceVersion(latest)
-            ? SubscriptionRef.set(
-                availableVersion,
-                compareSemverVersions(latest, packageJson.version) > 0 ? latest : undefined,
-              )
-            : Effect.void;
-        }),
-        Effect.ignore,
-        Effect.repeat(Schedule.spaced(HOST_UPDATE_LATEST_INTERVAL)),
-        Effect.forkScoped,
-      );
+  // Only fork release builds have a Forgejo release line to move along.
+  if (launcher.managed && packageJson.version.includes("-forgejo.")) {
+    yield* resolveForkReleaseVersion(cliReleaseChannelOf(packageJson.version)).pipe(
+      Effect.provideService(HttpClient.HttpClient, httpClient),
+      // A failed lookup keeps the last answer: an unreachable Forgejo does not mean this is current.
+      Effect.flatMap((latest) =>
+        latest === undefined
+          ? Effect.void
+          : SubscriptionRef.set(
+              availableVersion,
+              compareSemverVersions(latest, packageJson.version) > 0 ? latest : undefined,
+            ),
+      ),
+      Effect.ignore,
+      Effect.repeat(Schedule.spaced(Duration.minutes(5))),
+      Effect.forkScoped,
+    );
   }
 
   yield* pruneRuntimesOnStart({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
     Effect.forkScoped,
   );
 
-  const capability = resolveServerSelfUpdateCapability({
-    desktopManaged: serverConfig.mode === "desktop",
-    launcherManaged: launcher.managed,
-    hostUpdateCommand: hostUpdateCommand !== undefined,
-  });
+  const capability: ServerSelfUpdateCapability | null =
+    serverConfig.mode === "desktop" ? "desktop-managed" : launcher.managed ? "boot-service" : null;
   const failWith = (reason: string, cause?: unknown) =>
     cause === undefined
       ? new ServerSelfUpdateError({ reason })
@@ -240,53 +219,6 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
       }
       return yield* failWith(
         "This server is managed by the T3 Code desktop app on its machine; update the desktop app to update it.",
-      );
-    }
-    if (hostUpdateCommand !== undefined) {
-      const targetVersion = input.targetVersion.trim();
-      if (!isExactServiceVersion(targetVersion)) {
-        return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
-      }
-      // The host updater downloads after it detaches, so there is nothing to stage ahead.
-      if (input.stageOnly === true) return { targetVersion, method: "boot-service" as const };
-      if (yield* Ref.getAndSet(inFlight, true)) {
-        return yield* failWith("A server update is already in progress.");
-      }
-      return yield* Effect.gen(function* () {
-        // The host updater downloads after it has detached, so the whole
-        // update is one stage from here.
-        yield* reportProgress("installing");
-        yield* Effect.uninterruptible(
-          runner
-            .run({
-              command: hostUpdateCommand,
-              args: [targetVersion],
-              timeout: HOST_UPDATE_HANDOFF_TIMEOUT,
-            })
-            .pipe(
-              Effect.mapError((cause) =>
-                failWith("Could not run this server's update command.", cause),
-              ),
-              Effect.filterOrFail(
-                (result) => result.code === 0,
-                (result) =>
-                  failWith(
-                    result.stderr.trim().split("\n").at(-1)?.trim() ||
-                      `This server's update command refused t3@${targetVersion}.`,
-                  ),
-              ),
-              Effect.tap(() => onHandoffAccepted()),
-            ),
-        );
-        yield* Effect.logInfo("Server update handed off to the host update command.", {
-          targetVersion,
-        });
-        return { targetVersion, method: "boot-service" as const };
-      }).pipe(Effect.onError(() => Ref.set(inFlight, false)));
-    }
-    if (packageJson.version.includes("-forgejo.")) {
-      return yield* failWith(
-        "This Forgejo build uses custom npm packages. Run `t3code-update` on the server machine, or reinstall the custom package from Forgejo.",
       );
     }
     // The target must accept the launcher that will run it, which can be older than this server.
