@@ -55,7 +55,16 @@ publish_server() {
     rm -rf -- "$state/artifact"
     "$server" build --ref "$commit" --output "$state/artifact"
   fi
-  "$server" publish "$state/artifact"
+  local status=0
+  "$server" publish "$state/artifact" || status=$?
+  if ((status == 3)); then
+    # Another commit's release took this number before the upload; build under the next one.
+    rm -rf -- "$state/artifact"
+    "$server" build --ref "$commit" --output "$state/artifact"
+    "$server" publish "$state/artifact"
+  elif ((status)); then
+    return "$status"
+  fi
 }
 # Reports what is published from this commit; fails while anything is missing.
 summary() {
@@ -112,7 +121,7 @@ case $mode in
       mkdir -p "$state"
       pass=()
       # Everything the release scripts read from the caller's environment.
-      for name in PATH HOME PACKAGE_FOGEJO_TOKEN_FILE XDG_STATE_HOME SSH_AUTH_SOCK \
+      for name in PATH HOME TMPDIR PACKAGE_FOGEJO_TOKEN_FILE XDG_STATE_HOME SSH_AUTH_SOCK \
         T3CODE_WINDOWS_BUILD_HOST T3CODE_ANDROID_BUILD_HOME \
         T3CODE_ANDROID_KEYSTORE_DIR; do
         [[ -v $name ]] && pass+=(-E "$name")

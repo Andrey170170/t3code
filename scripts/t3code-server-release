@@ -12,7 +12,8 @@ Usage: scripts/t3code-server-release build --ref REF --output DIR
 build    Builds commit REF of this checkout as the next numbered release
          (BASE-forgejo.N) into DIR: the Linux x64 archive, SHA256SUMS and version.
 publish  Uploads DIR to the generic package t3, version vVERSION. Files already
-         there must be identical, so an interrupted publish can run again.
+         there must be identical, so an interrupted publish can run again; it
+         exits 3 when another build holds that version.
 latest   Prints the newest published release.
 
 Publishing needs PACKAGE_FOGEJO_TOKEN_FILE. Builds need cargo and patchelf.
@@ -128,8 +129,10 @@ publish() {
       201) echo "Uploaded $file" ;;
       409)
         # Forgejo never overwrites a file; one already there must be this build's.
-        curl -fsS "$mirror/v$version/$file" | cmp -s - "$dir/$file" ||
-          die "v$version/$file is already published with other contents."
+        if ! curl -fsS "$mirror/v$version/$file" | cmp -s - "$dir/$file"; then
+          echo "t3code-server-release: v$version/$file is already published with other contents." >&2
+          exit 3
+        fi
         echo "Already published: $file"
         ;;
       *) die "Uploading $file failed with HTTP $status." ;;

@@ -51,27 +51,33 @@ must match, so an interrupted publish can simply run again.
 
 ## Install or move a server
 
-On any Linux x64 machine, as the user that will run it:
+On any Linux x64 machine, as the user that will run it. The service keeps its
+state in `~/.local/share/t3code`, so make that the T3 home for the `t3`
+command too (add the export to your shell profile):
 
 ```bash
+export T3CODE_HOME=~/.local/share/t3code
+mkdir -p "$T3CODE_HOME"
+# Bind address and other settings the launcher passes to the server on every start.
+printf 'T3CODE_HOST=%s\nT3CODE_PORT=%s\n' 127.0.0.1 3773 >>"$T3CODE_HOME/service.env"
 v=$(curl -fsS 'https://git.andrei-homelab.com/api/v1/packages/git-god?type=generic&q=t3&limit=50' |
-  python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin) if p["name"]=="t3"))')
-curl -fsSL "https://git.andrei-homelab.com/api/packages/git-god/generic/t3/$v/t3-${v#v}-linux-x64.tar.gz" | tar -xz
-./t3-${v#v}-linux-x64/t3 service install --base-dir ~/.local/share/t3code
+  python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin) if p["name"]=="t3")[1:])')
+curl -fsSL https://raw.githubusercontent.com/Andrey170170/t3code/dev_vm/scripts/install.sh |
+  T3CODE_VERSION=$v T3CODE_RELEASE_BASE_URL=https://git.andrei-homelab.com/api/packages/git-god/generic/t3 sh
+t3 service install
 ```
 
-Settings the service needs go in `~/.local/share/t3code/service.env`, which
-the launcher reads on every start: `T3CODE_HOST` and `T3CODE_PORT` for the
-bind address, and anything else the server reads from its environment.
-Drop-ins under `~/.config/systemd/user/t3code.service.d/` keep applying.
-Pair a device with `t3 pair --base-dir ~/.local/share/t3code`, and see
+The installer checks the archive against `SHA256SUMS` and puts `t3` in
+`~/.local/bin`. Drop-ins under `~/.config/systemd/user/t3code.service.d/` keep
+applying. Pair a device with `t3 pair`, and see
 [background service](../user/background-service.md) for the rest.
 
-A machine that ran the old npm package keeps its state: install over it with
-the same `--base-dir`, move its `T3CODE_HOST` and `T3CODE_PORT` from
-`~/.config/t3code/service.env` into the new `service.env`, then remove the old
-`t3code-*` helpers from `~/.local/bin` and `runtime/builds` from the state
-folder.
+A machine that ran the old npm package keeps its state: put its `T3CODE_HOST`
+and `T3CODE_PORT` from `~/.config/t3code/service.env` into the new
+`service.env` instead, and install as above, which replaces the unit and
+restarts the service.
+Then remove the old `t3code-*` helpers from `~/.local/bin`,
+`~/.local/share/t3code-helpers` and `runtime/builds` in the state folder.
 
 ## Updating
 
@@ -80,7 +86,7 @@ the server: the server checks the package index every few minutes and reports
 it as `availableUpdateVersion`. The update is upstream's: the server stages
 and checks the new archive, the service launcher switches to it, and a failed
 start restores the database snapshot and the previous version. On the
-machine itself, `t3 update` does the same.
+machine itself, `t3 update` (with `T3CODE_HOME` set as above) does the same.
 
 ## Windows desktop
 
