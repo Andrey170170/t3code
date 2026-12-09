@@ -83,12 +83,10 @@ import { requestUrl } from "./requestUrl.ts";
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
-// `frame-ancestors` overrides any `X-Frame-Options` a reverse proxy adds; the signed
-// URL is the access control. `*` covers only http(s), so the desktop renderer is named.
-const FRAMEABLE_CONTENT_SECURITY_POLICY = `frame-ancestors * ${DESKTOP_RENDERER_ORIGINS.join(" ")}`;
 // Opaque origin blocks cookies, storage and API access while allowing scripts.
 // Agent HTML can open without a click, so disallow blocking modals.
-const HTML_CONTENT_SECURITY_POLICY = `sandbox allow-scripts allow-forms allow-popups allow-downloads; ${FRAMEABLE_CONTENT_SECURITY_POLICY}`;
+const HTML_CONTENT_SECURITY_POLICY =
+  "sandbox allow-scripts allow-forms allow-popups allow-downloads";
 
 const XML_DOCUMENT_MIME_TYPE_PATTERN = /(?:\/xml(?:$|-)|\+xml$)/i;
 // Proxies may strip disposition; force document-capable downloads to octet-stream.
@@ -151,13 +149,6 @@ export function assetResponseHeaders(
       ...base,
       "Content-Type": "text/html; charset=utf-8",
       "Content-Security-Policy": HTML_CONTENT_SECURITY_POLICY,
-    };
-  }
-  if (mimeType === "application/pdf") {
-    return {
-      ...base,
-      "Content-Type": mimeType,
-      "Content-Security-Policy": FRAMEABLE_CONTENT_SECURITY_POLICY,
     };
   }
   return {

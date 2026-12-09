@@ -93,7 +93,7 @@ describe("MCP app asset responses", () => {
           expect(response.headers.get("cache-control")).toBe("private, no-store");
           expect(response.headers.get("referrer-policy")).toBe("no-referrer");
           expect(response.headers.get("content-security-policy")).toBe(
-            "sandbox allow-scripts allow-forms allow-popups allow-downloads; frame-ancestors * t3code://app t3code-dev://app",
+            "sandbox allow-scripts allow-forms allow-popups allow-downloads",
           );
           expect(yield* Effect.promise(() => response.text())).toBe(
             method === "HEAD" ? "" : expected,
@@ -1493,8 +1493,7 @@ describe("assetResponseHeaders", () => {
     for (const name of ["page.html", "page.HTM", "page.shtml"]) {
       expect(assetResponseHeaders(`/workspace/${name}`)).toMatchObject({
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy":
-          "sandbox allow-scripts allow-forms allow-popups allow-downloads; frame-ancestors * t3code://app t3code-dev://app",
+        "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups allow-downloads",
       });
     }
     expect(assetResponseHeaders("/workspace/page.xhtml")).toMatchObject({
@@ -1515,17 +1514,12 @@ describe("assetResponseHeaders", () => {
       assetResponseHeaders("/attachments/upload.bin", { mimeType: "application/pdf" }),
     ).toMatchObject({
       "Content-Type": "application/pdf",
-      "Content-Security-Policy": "frame-ancestors * t3code://app t3code-dev://app",
-    });
-    expect(assetResponseHeaders("/workspace/paper.pdf")).toMatchObject({
-      "Content-Security-Policy": "frame-ancestors * t3code://app t3code-dev://app",
     });
     expect(
       assetResponseHeaders("/attachments/upload.bin", { mimeType: "text/html" }),
     ).toMatchObject({
       "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy":
-        "sandbox allow-scripts allow-forms allow-popups allow-downloads; frame-ancestors * t3code://app t3code-dev://app",
+      "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups allow-downloads",
     });
   });
 
