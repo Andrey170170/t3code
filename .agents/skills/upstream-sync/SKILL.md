@@ -96,14 +96,16 @@ Done when `dev_vm` on origin is the verified merge commit.
 Follow [Forgejo package operations](../../../docs/operations/forgejo-packages.md),
 but run its stages one at a time instead of `npm run release:forgejo`, which
 starts Android straight after the WSL desktop build. Run every stage with
-`PATH=$HOME/.volta/bin:$PATH` (an agent's PATH starts with the running server's
-Node, which may not match `engines.node`),
 `PACKAGE_FOGEJO_TOKEN_FILE=$HOME/.config/local_packager/forgejo-token` (publishing
-fails with ENEEDAUTH without it), and `TMPDIR` on disk in a plain directory
-(the build snapshot and its install go to `$TMPDIR`; see Gotchas):
+fails without it) and `TMPDIR` on disk in a plain directory (the build snapshot
+and its install go to `$TMPDIR`; see Gotchas). The server build picks the Node
+that `engines.node` pins from Volta's image itself; run the client stages with
+that image's `bin` first on `PATH` and `~/.volta/bin` removed (an agent's `PATH`
+starts with the running server's Node, which may not match the pin).
 
-1. `node scripts/t3code-forgejo.mjs publish --output /tmp/t3-release-artifact`.
-   Read the version and commit from its `build.json`.
+1. `scripts/t3code-server-release build --ref C --output DIR`, then
+   `scripts/t3code-server-release publish DIR`. Read the version from
+   `DIR/version`.
 2. `scripts/t3code-desktop-release --version V --ref C`.
 3. Before Android, confirm WSL is idle and the Windows host has room for this
    VM to grow to about 18 GB. A starved Android build freezes the VM. WSL's own
@@ -112,9 +114,9 @@ fails with ENEEDAUTH without it), and `TMPDIR` on disk in a plain directory
    `ssh wsl_worker '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1MB"'`.
    Then run `scripts/t3code-android-release --version V --ref C`, and keep an
    eye on swap here while it builds.
-4. Download the published server package
-   (`node scripts/t3code-forgejo.mjs download --version V --output DIR`) and
-   compare its hash with the built artifact.
+4. Download the published archive
+   (`https://git.andrei-homelab.com/api/packages/git-god/generic/t3/vV/t3-V-linux-x64.tar.gz`)
+   and compare its hash with `DIR/SHA256SUMS`.
 
 Done when the report gives the version, the commit, the hash match, and each
 client build's outcome. A failed client build is retried on its own, never by

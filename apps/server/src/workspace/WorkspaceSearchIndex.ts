@@ -1,10 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - readdir with file types avoids an lstat per child
-import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
-import * as NodePath from "node:path";
-import * as NodeSea from "node:sea";
-import * as NodeURL from "node:url";
 
 import type {
   DirItem,
@@ -45,21 +41,9 @@ import { scoreSubsequenceMatch } from "@t3tools/shared/searchRanking";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { type IgnoreDecision, type IgnoreFile, parseIgnoreFile } from "./IgnorePatterns.ts";
 
-// Executable archives carry fff-node's patched build. Forgejo npm packages ship it in
-// dist/vendor (scripts/t3code-build), as npm installs the unpatched registry copy; other
-// installs resolve the ESM entry before requiring it. SEA cannot resolve external ESM.
+// fff-node's native library stays external; single-executables require disk packages instead of importing them.
 const requireForFff = NodeModule.createRequire(import.meta.url);
-const resolveFffEntry = () => {
-  const vendored = NodePath.join(
-    NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
-    "vendor/@ff-labs/fff-node/dist/index.js",
-  );
-  return NodeFS.existsSync(vendored)
-    ? vendored
-    : NodeURL.fileURLToPath(import.meta.resolve("@ff-labs/fff-node"));
-};
-const fffEntry = NodeSea.isSea() ? "@ff-labs/fff-node" : resolveFffEntry();
-const { FileFinder } = requireForFff(fffEntry) as typeof import("@ff-labs/fff-node");
+const { FileFinder } = requireForFff("@ff-labs/fff-node") as typeof import("@ff-labs/fff-node");
 
 // A glob intersects existing extension constraints; fff ORs bare `*.ext` constraints together.
 const IMAGE_SEARCH_CONSTRAINT = `**/*.{${PROJECT_FAVICON_EXTENSIONS.map((extension) =>

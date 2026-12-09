@@ -28,6 +28,7 @@ import {
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
+import { resolveForkReleaseVersion } from "../cloud/forkRelease.ts";
 import {
   ensurePinnedRuntimeInstalled,
   findPosixLaunchers,
@@ -369,12 +370,6 @@ export const updateCommand = Command.make("update", {
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
-      if (packageJson.version.includes("-forgejo.")) {
-        return yield* new CliUpdateError({
-          reason:
-            "This Forgejo build uses custom npm packages. Run `t3code-update` on the server machine, or reinstall the custom package from Forgejo.",
-        });
-      }
       const logLevel = yield* GlobalFlag.LogLevel;
       const config = yield* resolveCliAuthConfig(flags, logLevel);
       return yield* runUpdate({
@@ -493,7 +488,15 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     input.requestedVersion !== undefined
       ? Effect.succeed(input.requestedVersion)
       : mirror === undefined
-        ? resolveNewestVersion(channel, githubToken, retryCommand)
+        ? resolveForkReleaseVersion(channel).pipe(
+            Effect.mapError(
+              (cause) => new CliUpdateError({ reason: "Could not list t3 releases.", cause }),
+            ),
+            Effect.filterOrFail(
+              (version) => version !== undefined,
+              () => new CliUpdateError({ reason: `No published ${channel} release was found.` }),
+            ),
+          )
         : resolveMirrorVersion(mirror, channel)
   ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
   const targetChannel = cliReleaseChannelOf(targetVersion);

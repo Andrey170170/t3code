@@ -42,7 +42,25 @@ export function cliArchiveFileName(version: string, platformKey: CliArchivePlatf
   return `t3-${version}-${platformKey}.${platformKey.startsWith("win32") ? "zip" : "tar.gz"}`;
 }
 
-const CLI_RELEASE_DEFAULT_BASE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`;
+// Fork builds install from the fork's Forgejo generic package `t3`, whose versions are the
+// release tags, so `<base>/v<version>/<file>` matches GitHub's release download layout.
+const CLI_RELEASE_DEFAULT_BASE_URL =
+  "https://git.andrei-homelab.com/api/packages/git-god/generic/t3";
+
+/** Forgejo's public package index holding the fork's releases, newest first. */
+export const FORK_RELEASE_INDEX_URL =
+  "https://git.andrei-homelab.com/api/v1/packages/git-god?type=generic&q=t3&limit=50";
+
+/** The newest fork release on `channel` from a Forgejo package index page. */
+export function newestForkReleaseVersion(
+  packages: ReadonlyArray<{ readonly name: string; readonly version: string }>,
+  channel: CliReleaseChannel,
+): string | undefined {
+  return newestCliReleaseVersion(
+    packages.flatMap((entry) => (entry.name === "t3" ? [{ tag_name: entry.version }] : [])),
+    channel,
+  );
+}
 
 export function cliReleaseDownloadBaseUrl(
   version: string,

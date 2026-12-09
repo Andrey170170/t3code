@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# Builds the server as upstream's executable archive and publishes it to the fork's Forgejo
+# release mirror; see docs/operations/forgejo-packages.md.
+set -euo pipefail
+
+usage() {
+  cat <<'HELP'
+Usage: scripts/t3code-server-release build --ref REF --output DIR
+       scripts/t3code-server-release publish DIR
+       scripts/t3code-server-release latest
+
+build    Builds commit REF of this checkout as the next numbered release
+         (BASE-forgejo.N) into DIR: the Linux x64 archive, SHA256SUMS and version.
+publish  Uploads DIR to the generic package t3, version vVERSION. Files already
+         there must be identical, so an interrupted publish can run again; it
+         exits 3 when another build holds that version.
+latest   Prints the newest published release.
+
+Publishing needs PACKAGE_FOGEJO_TOKEN_FILE. Builds need cargo and patchelf.
+HELP
+}
+
+die() { echo "t3code-server-release: $*" >&2; exit 1; }
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+forgejo=https://git.andrei-homelab.com
+mirror=$forgejo/api/packages/git-god/generic/t3
+
+# Published fork versions of t3, newest first: release tags of the generic package, and the
+# npm package that came before it, so the counter keeps rising across the switch.
+published_versions() {
+  curl -fsS "$forgejo/api/v1/packages/git-god?q=t3&limit=50" | node -e '
+    let body = "";
+    process.stdin.on("data", (chunk) => (body += chunk)).on("end", () => {
+      for (const entry of JSON.parse(body)) {
+        if (entry.name === "t3") console.log(entry.version.replace(/^v/, ""));
+      }
+    });'
+}
+
+latest() {
+  curl -fsS "$forgejo/api/v1/packages/git-god?type=generic&q=t3&limit=50" | node -e '
+    let body = "";
+    process.stdin.on("data", (chunk) => (body += chunk)).on("end", () => {
+      const entry = JSON.parse(body).find((candidate) => candidate.name === "t3");
+      if (entry) console.log(entry.version.replace(/^v/, ""));
+    });'
+}
+
+build() {
+  local ref= output=
+  while (($#)); do
+    case $1 in
+      --ref) ref=${2:?--ref needs a value}; shift 2 ;;
+      --output) output=${2:?--output needs a value}; shift 2 ;;
+      *) die "Unknown option: $1" ;;
+    esac
+  done
+  [[ -n $ref && -n $output ]] || die "build needs --ref and --output."
+  [[ ! -e $output ]] || die "Output already exists: $output"
+  command -v cargo >/dev/null || die "cargo is required to build the resource monitor."
+  command -v patchelf >/dev/null || die "patchelf is required (uv tool install patchelf)."
+  local commit
+  commit=$(git -C "$repo" rev-parse --verify "$ref^{commit}") || die "Unknown ref: $ref"
+
+  local snap
+  # Global, so the exit trap still sees it after this function returns.
+  work=$(mktemp -d "${TMPDIR:-/tmp}/t3code-server-release.XXXXXX")
+  trap 'rm -rf -- "$work"' EXIT
+  snap=$work/source
+  mkdir -p "$snap"
+  git -C "$repo" archive --format=tar "$commit" | tar -xf - -C "$snap"
+
+  # The pinned Node from Volta's image, without Volta's shims: its pnpm runs on its own Node.
+  local pin node_bin
+  pin=$(node -p 'require(process.argv[1]).engines.node' "$snap/package.json")
+  node_bin=$HOME/.volta/tools/image/node/$pin/bin
+  if [[ -x $node_bin/node ]]; then
+    PATH=$node_bin:$(tr ':' '\n' <<<"$PATH" | grep -v -E '\.volta/bin$|/pnpm' | paste -sd:)
+  fi
+  [[ $(node --version) == "v$pin" ]] || die "Builds need Node $pin (volta install node@$pin)."
+  local pnpm_pin
+  pnpm_pin=$(node -p 'require(process.argv[1]).packageManager' "$snap/package.json")
+  mkdir -p "$work/pnpm"
+  npm install --global --silent --prefix "$work/pnpm" "$pnpm_pin"
+  export PATH=$work/pnpm/bin:$snap/node_modules/.bin:$PATH
+
+  local base number version
+  base=$(node -p 'require(process.argv[1]).version.split("-")[0]' "$snap/apps/server/package.json")
+  number=$(published_versions | sed -n "s/^${base//./\\.}-forgejo\.\([0-9]*\)$/\1/p" | sort -n | tail -1)
+  version=$base-forgejo.$((${number:-0} + 1))
+  echo "== building t3 $version from $commit"
+
+  (
+    cd "$snap"
+    export APP_VERSION=$version
+    pnpm install --frozen-lockfile --config.engine-strict=true
+    node scripts/update-release-package-versions.ts "$version"
+    vp run --filter t3 build
+    node scripts/apply-web-brand-assets.ts production apps/server/dist/client
+    cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml
+    mkdir -p "$work/resource-monitor/linux-x64"
+    cp native/resource-monitor/target/release/t3-resource-monitor "$work/resource-monitor/linux-x64/"
+    node apps/server/scripts/cli.ts build-exe
+    node scripts/build-cli-archive.ts --platform linux --arch x64 --version "$version" \
+      --resource-monitor-dir "$work/resource-monitor" --output-dir "$work/out"
+    node scripts/smoke-cli-archive.ts --archive "$work/out/t3-$version-linux-x64.tar.gz" \
+      --expect-version "$version"
+  )
+  (cd "$work/out" && sha256sum -- t3-*.tar.gz >SHA256SUMS)
+  echo "$version" >"$work/out/version"
+  echo "$commit" >"$work/out/commit"
+  mkdir -p "$(dirname -- "$output")"
+  mv -- "$work/out" "$output"
+  echo "Built t3 $version into $output"
+}
+
+publish() {
+  local dir=${1:?publish needs the build directory}
+  [[ -r ${PACKAGE_FOGEJO_TOKEN_FILE:-} ]] || die "Set PACKAGE_FOGEJO_TOKEN_FILE to publish."
+  local version token file status
+  version=$(<"$dir/version")
+  token=$(<"$PACKAGE_FOGEJO_TOKEN_FILE")
+  # SHA256SUMS last: an update only starts once the release lists its checksum.
+  for file in "t3-$version-linux-x64.tar.gz" SHA256SUMS; do
+    status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: token $token" \
+      --upload-file "$dir/$file" "$mirror/v$version/$file")
+    case $status in
+      201) echo "Uploaded $file" ;;
+      409)
+        # Forgejo never overwrites a file; one already there must be this build's.
+        if ! curl -fsS "$mirror/v$version/$file" | cmp -s - "$dir/$file"; then
+          echo "t3code-server-release: v$version/$file is already published with other contents." >&2
+          exit 3
+        fi
+        echo "Already published: $file"
+        ;;
+      *) die "Uploading $file failed with HTTP $status." ;;
+    esac
+  done
+  echo "Published t3 $version to $mirror/v$version"
+}
+
+case ${1:-} in
+  build) shift; build "$@" ;;
+  publish) shift; publish "$@" ;;
+  latest) latest ;;
+  -h | --help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

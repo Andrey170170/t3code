@@ -2,7 +2,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import type { ManagedUpdatesPolicy } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as NetService from "@t3tools/shared/Net";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -10,14 +9,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import { Command } from "effect/cli";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { afterEach, vi } from "vite-plus/test";
-import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
 import {
@@ -34,7 +31,6 @@ import {
   resolveMirrorVersion,
   resolveNewestVersion,
   runUpdate,
-  updateCommand,
 } from "./update.ts";
 
 // lsof listing one process, so prune sees a process list in which no runtime is running.
@@ -203,24 +199,6 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
 });
 
 it.layer(NodeServices.layer)("t3 update launcher", (it) => {
-  it.effect("keeps Forgejo installs off the upstream updater before resolving host state", () =>
-    Effect.gen(function* () {
-      const version = packageJson.version;
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          packageJson.version = version;
-        }),
-      );
-      packageJson.version = "0.0.42-forgejo.1";
-      for (const args of [[], ["0.0.43", "--yes"], ["--channel", "nightly", "--yes"]]) {
-        const error = yield* Command.runWith(updateCommand, { version: "0.0.42-forgejo.1" })(
-          args,
-        ).pipe(Effect.flip);
-        assert.include(error.message, "t3code-update");
-      }
-    }).pipe(Effect.provide(NetService.layer), Effect.scoped),
-  );
-
   it.effect("replaces a legacy symlink with a script that execs the new version", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
