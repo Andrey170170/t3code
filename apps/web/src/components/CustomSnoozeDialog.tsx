@@ -12,7 +12,7 @@ import { Button } from "./ui/button";
 import { CalendarIcon, Settings2Icon } from "lucide-react";
 import { Calendar } from "./ui/calendar";
 import { useClientSettings } from "../hooks/useSettings";
-import { weekStartsOn } from "../timestampFormat";
+import { formatCalendarDate, weekStartsOn } from "../timestampFormat";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useFormattingLocale } from "../i18n/I18nProvider";
 import { Popover, PopoverTrigger, PopoverPopup } from "./ui/popover";
@@ -130,11 +130,7 @@ export function CustomSnoozeDialog() {
                             />
                           }
                         >
-                          {date.toLocaleDateString(locale, {
-                            month: "short",
-                            day: "numeric",
-                            year: "numeric",
-                          })}
+                          {formatCalendarDate(date)}
                           <CalendarIcon className="size-4 text-muted-foreground" />
                         </PopoverTrigger>
                         <PopoverPopup align="start" aria-label={gt`Choose snooze date`}>

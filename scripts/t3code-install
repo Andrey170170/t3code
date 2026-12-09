@@ -3,10 +3,9 @@
 set -euo pipefail
 if [[ ${1:-} == --help ]]; then
   cat <<'HELP'
-Usage: scripts/t3code-install [--instance NAME] [--package TARBALL --build-id ID]
+Usage: scripts/t3code-install [--instance NAME] --package TARBALL --build-id ID
        scripts/t3code-install --instance NAME --uninstall
-Install pinned T3 or a built npm tarball and restart its user service. Run without sudo.
-Custom packages use a separate runtime directory and leave VERSION unchanged.
+Install a built npm tarball and restart its user service. Run without sudo.
 
 An instance is one T3 server with its own names. Without --instance:
 ~/.config/t3code/service.env, t3code.service, ~/.local/share/t3code, port 3773
@@ -14,8 +13,8 @@ and the helpers t3code-run, t3code-pair and t3code-update. --instance NAME:
 ~/.config/t3code-NAME/, t3code-NAME.service, ~/.local/share/t3code-NAME and
 t3code-NAME-run, -pair and -update. Each install copies the helpers it runs
 from to ~/.local/share/<prefix>-helpers, where <prefix>-update then points.
-A named instance installs only packages (--package), and its first install
-needs T3CODE_PORT, a port no other instance uses.
+A named instance's first install needs T3CODE_PORT, a port no other
+instance uses.
 
 First install overrides: T3CODE_HOST, T3CODE_PORT, T3CODE_ORIGIN,
 T3CODE_BASE, T3CODE_WORKDIR, T3CODE_NODE (absolute node executable).
@@ -91,19 +90,11 @@ if ((uninstall)); then
   exit 0
 fi
 
-if [[ -n $package || -n $build_id ]]; then
-  [[ -f $package && $build_id =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || {
-    echo 'Custom installation requires a tarball and a valid build ID.' >&2; exit 2;
-  }
-  package=$(realpath -- "$package")
-fi
-# The npm VERSION pin is upstream's release line, which only the default instance follows.
-[[ -z $instance || -n $package ]] || {
-  echo "Instance $instance installs only built packages (--package); see $prefix-update." >&2; exit 2;
+[[ -f $package && $build_id =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || {
+  echo "Installation requires a tarball and a valid build ID; see $prefix-update." >&2; exit 2;
 }
+package=$(realpath -- "$package")
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-version=$(<"$repo/config/t3code/VERSION")
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
 first_install=1
 if [[ -f $config_dir/service.env ]]; then source "$config_dir/service.env"; first_install=0; fi
 if [[ -z $instance ]]; then : "${T3CODE_PORT:=3773}"; fi
@@ -134,33 +125,26 @@ fi
 T3CODE_NODE=$("$T3CODE_NODE" -p 'process.execPath')
 [[ -d $T3CODE_WORKDIR ]] || { echo "Missing working directory: $T3CODE_WORKDIR" >&2; exit 1; }
 export PATH="$(dirname "$T3CODE_NODE"):$PATH"
-if [[ -n $package ]]; then
-  runtime="$T3CODE_BASE/runtime/builds/$build_id"
-else
-  runtime="$T3CODE_BASE/runtime/versions/$version"
-fi
+runtime="$T3CODE_BASE/runtime/builds/$build_id"
 install -d -m 700 "$config_dir" "$T3CODE_BASE" "$runtime"
-if [[ -n $package ]]; then
-  package_hash=$(sha256sum -- "$package")
-  package_hash=${package_hash%% *}
-  if [[ -f $runtime/.install-complete ]]; then
-    [[ -f $runtime/package.sha256 && $(<"$runtime/package.sha256") == "$package_hash" ]] || {
-      echo 'Build ID already exists with a different artifact; use a new ID.' >&2; exit 1;
-    }
-  fi
+package_hash=$(sha256sum -- "$package")
+package_hash=${package_hash%% *}
+if [[ -f $runtime/.install-complete ]]; then
+  [[ -f $runtime/package.sha256 && $(<"$runtime/package.sha256") == "$package_hash" ]] || {
+    echo 'Build ID already exists with a different artifact; use a new ID.' >&2; exit 1;
+  }
 fi
 if [[ ! -f $runtime/.install-complete ]]; then
-  npm install --prefix "$runtime" --omit=dev --no-save --package-lock=false --no-fund --no-audit "${package:-t3@$version}"
+  npm install --prefix "$runtime" --omit=dev --no-save --package-lock=false --no-fund --no-audit "$package"
   [[ -f $runtime/node_modules/t3/dist/bin.mjs ]] || { echo 'Incomplete runtime installation.' >&2; exit 1; }
   "$T3CODE_NODE" "$runtime/node_modules/t3/dist/bin.mjs" --help >/dev/null
-  if [[ -n $package ]]; then printf '%s\n' "$package_hash" > "$runtime/package.sha256"; fi
+  printf '%s\n' "$package_hash" > "$runtime/package.sha256"
   touch "$runtime/.install-complete"
 fi
 T3CODE_ENTRY="$runtime/node_modules/t3/dist/bin.mjs"
 [[ -f $T3CODE_ENTRY ]] || { echo 'Incomplete runtime installation.' >&2; exit 1; }
 installed_version=$("$T3CODE_NODE" -p "require(process.argv[1]).version" "$runtime/node_modules/t3/package.json")
-if [[ -z $package ]]; then [[ $installed_version == "$version" ]]; fi
-T3CODE_BUILD_ID=${build_id:-npm-$version}
+T3CODE_BUILD_ID=$build_id
 umask 077
 env_tmp=$(mktemp "$config_dir/service.env.XXXXXX")
 unit_tmp=""

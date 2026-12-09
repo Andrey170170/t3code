@@ -133,8 +133,7 @@ through the installed entry with the variables from `~/.config/t3code/service.en
 restart the service.
 
 For subsequent updates, use `t3code-update --check`, then `t3code-update`
-(prompts before restart) or `t3code-update --yes`. Forgejo is the default;
-`t3code-update --npm` explicitly selects upstream npm releases. Finish active work before installation: it
+(prompts before restart) or `t3code-update --yes`. Finish active work before installation: it
 restarts the service, retains older runtimes, and does not automatically undo
 database migrations or create a backup.
 
@@ -148,7 +147,7 @@ install needs a port no other instance uses, and refuses one another
 instance's `service.env` names or something already listens on; every install
 checks the port and state folder against the other instances again. A named
 instance is pinned: it installs only an exact Forgejo version or a source
-build, never a tag and never upstream npm.
+build, never a tag.
 
 Builds of another line, such as `dev_v2` for the Trellis instance, are
 published under their own tag so the default instance's `custom` never moves

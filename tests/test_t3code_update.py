@@ -42,7 +42,6 @@ class T3CodeUpdateTests(unittest.TestCase):
             ROOT / "config/t3code/t3code.service",
             self.root / "config/t3code/t3code.service",
         )
-        (self.root / "config/t3code/VERSION").write_text("1.2.3\n")
 
         self._write_executable(
             self.root / "scripts/t3code-build",
@@ -86,7 +85,6 @@ exit 2
             """#!/usr/bin/env bash
 set -euo pipefail
 printf 'npm' >> "$MOCK_LOG"; printf ' %q' "$@" >> "$MOCK_LOG"; printf '\\n' >> "$MOCK_LOG"
-if [[ ${1:-} == view ]]; then printf '%s\\n' "${MOCK_NPM_VERSION:-1.2.4}"; exit 0; fi
 [[ ${MOCK_NPM_FAIL:-0} == 0 ]] || exit 51
 prefix=''
 while (($#)); do
@@ -118,28 +116,6 @@ printf 'systemctl' >> "$MOCK_LOG"; printf ' %q' "$@" >> "$MOCK_LOG"; printf '\\n
             T3CODE_BASE=str(self.home / "t3data"),
             T3CODE_WORKDIR=str(self.home / "projects"),
             T3CODE_NODE=str(self.bin / "node"),
-        )
-        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, env=self.env)
-        subprocess.run(
-            ["git", "add", "config/t3code/VERSION"],
-            cwd=self.root,
-            check=True,
-            env=self.env,
-        )
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                "user.name=T3 Test",
-                "-c",
-                "user.email=t3@example.invalid",
-                "commit",
-                "-qm",
-                "test baseline",
-            ],
-            cwd=self.root,
-            check=True,
-            env=self.env,
         )
 
     @staticmethod
@@ -173,9 +149,6 @@ printf 'systemctl' >> "$MOCK_LOG"; printf ' %q' "$@" >> "$MOCK_LOG"; printf '\\n
 
     def commands(self) -> str:
         return self.log.read_text() if self.log.exists() else ""
-
-    def version(self) -> str:
-        return (self.root / "config/t3code/VERSION").read_text()
 
     def git(self, repo: Path, *args: str) -> str:
         result = subprocess.run(
@@ -278,13 +251,11 @@ printf 'systemctl' >> "$MOCK_LOG"; printf ' %q' "$@" >> "$MOCK_LOG"; printf '\\n
         self.assertEqual(self.git(source, "status", "--porcelain=v1"), before_status)
 
     def test_source_check_is_read_only(self) -> None:
-        before = self.version()
         result = self.run_update(
             "--source", str(self.source), "--ref", "topic", "--check"
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.version(), before)
         self.assertIn("--source", self.commands())
         self.assertIn("--ref topic", self.commands())
         self.assertIn("--check", self.commands())
@@ -300,11 +271,10 @@ printf 'systemctl' >> "$MOCK_LOG"; printf ' %q' "$@" >> "$MOCK_LOG"; printf '\\n
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((output / "package.tgz").is_file())
-        self.assertEqual(self.version(), "1.2.3\n")
         self.assertNotIn("npm", self.commands())
         self.assertNotIn("systemctl", self.commands())
 
-    def test_custom_deploy_uses_exact_artifact_build_id_and_leaves_pin(self) -> None:
+    def test_custom_deploy_uses_exact_artifact_build_id(self) -> None:
         package = b"chosen artifact"
         expected = f"git-{'a' * 40}-{hashlib.sha256(package).hexdigest()[:12]}"
         result = self.run_update(
@@ -317,7 +287,6 @@ printf 'systemctl' >> "$MOCK_LOG"; printf ' %q' "$@" >> "$MOCK_LOG"; printf '\\n
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.version(), "1.2.3\n")
         service_env = (self.home / ".config/t3code/service.env").read_text()
         self.assertIn(f"T3CODE_BUILD_ID={expected}\n", service_env)
         self.assertIn(
@@ -340,45 +309,7 @@ printf 'systemctl' >> "$MOCK_LOG"; printf ' %q' "$@" >> "$MOCK_LOG"; printf '\\n
 
         self.assertEqual(result.returncode, 42)
         self.assertEqual(service_env.read_text(), "T3CODE_BUILD_ID=existing\n")
-        self.assertEqual(self.version(), "1.2.3\n")
         self.assertNotIn("npm", self.commands())
-        self.assertNotIn("systemctl", self.commands())
-
-    def test_dirty_npm_version_pin_blocks_update_before_install(self) -> None:
-        (self.root / "config/t3code/VERSION").write_text("1.2.2\n")
-        result = self.run_update("--npm", "--yes")
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("has staged or unstaged changes", result.stderr)
-        self.assertEqual(self.version(), "1.2.2\n")
-        self.assertNotIn("npm install", self.commands())
-        self.assertNotIn("systemctl", self.commands())
-
-    def test_failed_npm_update_restores_pin_when_custom_runtime_stays_selected(
-        self,
-    ) -> None:
-        config = self.home / ".config/t3code"
-        config.mkdir(parents=True)
-        custom_entry = (
-            self.home
-            / "t3data/runtime/builds/git-existing/node_modules/t3/dist/bin.mjs"
-        )
-        service_env = config / "service.env"
-        original_config = (
-            "T3CODE_BUILD_ID=git-existing\n"
-            f"T3CODE_NODE={self.bin / 'node'}\n"
-            f"T3CODE_ENTRY={custom_entry}\n"
-            f"T3CODE_BASE={self.home / 't3data'}\n"
-            f"T3CODE_WORKDIR={self.home / 'projects'}\n"
-        )
-        service_env.write_text(original_config)
-
-        result = self.run_update("--npm", "--yes", MOCK_NPM_FAIL="1")
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.version(), "1.2.3\n")
-        self.assertEqual(service_env.read_text(), original_config)
-        self.assertIn("restoring the previous npm VERSION pin", result.stderr)
         self.assertNotIn("systemctl", self.commands())
 
     def test_failed_artifact_install_does_not_switch_service(self) -> None:

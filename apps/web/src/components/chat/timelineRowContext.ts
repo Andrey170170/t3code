@@ -33,11 +33,6 @@ import { type TimestampFormat } from "@t3tools/contracts/settings";
 import type { TurnItemDetailSource } from "../../state/queries";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 
-export type ForkFromRun = (input: {
-  readonly sourceThreadId: ThreadId;
-  readonly runId: RunId;
-}) => Promise<void>;
-
 /**
  * Where an expanded row reads an item's detail and a command's output. The owner's rows read them
  * from the environment; the guest page reads them through its own routes.
@@ -97,7 +92,9 @@ export interface TimelineRowSharedState {
   ) => void;
   workflowOpening: WorkflowOpening | null;
   /** Absent hides "Fork from this response", as in the guest view. */
-  onForkFromRun: ForkFromRun | undefined;
+  onForkFromRun:
+    | ((input: { readonly sourceThreadId: ThreadId; readonly runId: RunId }) => Promise<void>)
+    | undefined;
   onToggleTurnFold: (runId: RunId) => void;
   onToggleAttemptFold: (attemptId: RunAttemptId) => void;
   onFileOpen: (attachment: ChatFileAttachment) => void;

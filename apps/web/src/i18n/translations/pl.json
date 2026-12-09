@@ -24769,13 +24769,13 @@
   "466fedece1f482ae": "Model",
   "b04d07a7e53f477b": "Model OpenRouter, który transkrybuje Twoje dyktowanie.",
   "e7099a2abf7a2773": "tts text to speech synteza mowy czytanie na głos czytaj mów głos odtwarzanie Grok OpenRouter ElevenLabs",
-  "fd3519c428fec8ee": "Choose run date",
-  "899d31d864e8a9d3": "Run time",
-  "b7dafb7cd9196f65": "Invalid time",
-  "aa9caa469cf7b702": "Choose the time of day to run at.",
-  "2828a9eb023d965e": "Choose time",
+  "fd3519c428fec8ee": "Wybierz datę uruchomienia",
+  "899d31d864e8a9d3": "Godzina uruchomienia",
+  "b7dafb7cd9196f65": "Nieprawidłowa godzina",
+  "aa9caa469cf7b702": "Wybierz godzinę uruchomienia.",
+  "2828a9eb023d965e": "Wybierz godzinę",
   "ebaeee279ecb84d3": [
-    "Enter a time like ",
+    "Wpisz godzinę, np. ",
     {
       "i": 1,
       "v": "v"
