@@ -538,9 +538,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
   // A 404 can arrive before the thread exists, so a miss asks HTTP again while mounted.
   let httpMisses = 0;
-  const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* (
-    cause: "event" | "miss",
-  ) {
+  const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* () {
     yield* Ref.set(awaitingCompletion, false);
     const sequence = yield* SubscriptionRef.get(lastSequence);
     yield* SubscriptionRef.update(state, () => {
@@ -554,8 +552,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       };
     });
     yield* remember;
-    // Unlike a delete event, a miss may precede creation (a draft's id), so a remount asks again.
-    if (cause === "miss" && resumeCache?.owner === owner) resumeCache.snapshot = undefined;
     if (resumeCache !== undefined && resumeCache.owner !== owner) return;
     yield* cache.removeThread(environmentId, threadId).pipe(
       Effect.catch((error) =>
@@ -824,7 +820,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     }
     if (result._tag === "delete") {
       httpMisses = 0;
-      yield* setDeleted("event");
+      yield* setDeleted();
       return false;
     }
     if (result._tag === "applied" && shouldPersistThread(result.projection, result.history)) {
@@ -1200,7 +1196,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               Effect.gen(function* () {
                 const latest = yield* SubscriptionRef.get(state);
                 if (!isCurrent(latest)) return staleResult(latest);
-                yield* setDeleted("miss");
+                yield* setDeleted();
                 return { _tag: "noop" } as const;
               }),
             );
@@ -1557,7 +1553,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             }
             case "missing": {
               if (recheckDeletion) return yield* Effect.never;
-              if (current.status !== "deleted") yield* setDeleted("miss");
+              if (current.status !== "deleted") yield* setDeleted();
               // A 404 also means "not created yet". Only a delete event may outlive this mount.
               if (resumeCache?.owner === owner) resumeCache.snapshot = undefined;
               yield* Effect.sleep(
