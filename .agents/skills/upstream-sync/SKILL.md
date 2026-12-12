@@ -55,17 +55,17 @@ Gather, in the scratch worktree:
   Every recorded id must carry upstream's name. The fork never adds rows to this
   ledger; fork schema goes in its own table.
 - **Build health**: install dependencies, then typecheck each package that
-  holds a file from `git diff --name-only $MB dev_vm`. Upstream CI covers the
-  rest. Then run these tests (see Gotchas): the fork's
+  holds a file from `git diff --name-only $MB dev_vm`, and lint those files.
+  Upstream CI covers the rest. Then run these tests (see Gotchas): the fork's
   (`git diff --name-only $MB dev_vm -- '*.test.ts' '*.test.tsx'`), the tests for
   overlapping files, and every test upstream added or changed in a directory
   that holds a fork-changed file. New upstream tests there can assert behavior
   the fork deliberately changed.
 
 Done when the report covers: what's new, every conflict and its resolution, each
-adaptation that the typecheck or tests forced, redundant fork patches, semantic
+adaptation that the typecheck, lint or tests forced, redundant fork patches, semantic
 gaps found in the overlap (each with a recommendation: fix now or follow up),
-the migration ledger, and typecheck and test results. Present the report, then
+the migration ledger, and typecheck, lint and test results. Present the report, then
 stop and wait for approval.
 
 ## 2. Merge
@@ -77,7 +77,7 @@ stop and wait for approval.
    (without `--no-renames`, a file upstream moved hides its old path, and the
    restore brings the deleted file back). Resolve the
    listed files again, since a copy would discard upstream's newer content.
-   Then rerun typecheck and tests.
+   Then rerun typecheck, lint and tests.
 2. Commit in the scratch worktree as
    `merge(upstream): integrate <Month D> updates with fork compatibility`. The
    body names each adaptation and why, with no list of upstream features.
@@ -137,8 +137,11 @@ Finish with `git worktree remove --force ~/t3-merge-scout`.
   checkout's binary:
   `/home/menshikov/projects/t3code/node_modules/.bin/vp i -- --yes`.
 - Typecheck a package with `~/t3-merge-scout/node_modules/.bin/effect-tsgo tsrs --noEmit`
-  run from its directory (tsrs with Effect's rules). It prints hundreds of
-  Effect suggestions; only lines matching `error TS` count.
+  run from its directory; lines matching `error TS` are the errors. Effect's
+  rules run in the lint pass: from the scratch root,
+  `PATH=$PWD/node_modules/.bin:$PATH effect-tsgo vp check <files>` checks
+  format, lint, type errors and the Effect rules. Call it directly, since
+  `vp run check` passes a file list on as one argument.
 - Run tests from the scratch root with
   `PATH=$HOME/.volta/bin:$PATH ./node_modules/.bin/vp test run <files>`. Some
   tests use Node 26 APIs (`StatementSync.stat`) and fail on the agent's Node 24.
