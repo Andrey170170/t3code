@@ -12,6 +12,7 @@ import {
   RuntimeRequestId,
   NodeId,
   type ProjectId,
+  ProviderUserInputAnswers,
   ThreadId,
 } from "@t3tools/contracts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
@@ -216,6 +217,7 @@ export interface EventSinkV2Shape {
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     readonly cancelUnsettledEffects?: {
+      readonly threadIds?: ReadonlyArray<ThreadId>;
       readonly effectTypes: ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
       readonly reason: string;
     };
@@ -408,6 +410,53 @@ const layerBase: Layer.Layer<
         });
       });
 
+    // Live adapters report a resolved question from their own pending copy, which
+    // never carries the user's answer. Keep the answer the orchestrator recorded.
+    const decodeStoredAnswers = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(ProviderUserInputAnswers),
+    );
+    // The enclosing write span already traces this projection bookkeeping.
+    const keepRecordedAnswer = Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+    ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+      if (
+        event.type === "runtime-request.updated" &&
+        event.payload.kind === "user_input" &&
+        event.payload.answers === undefined
+      ) {
+        const rows = yield* sql<{ readonly answers: string | null }>`
+          SELECT json_extract(payload_json, '$.answers') AS answers
+          FROM orchestration_v2_projection_runtime_requests
+          WHERE thread_id = ${event.threadId} AND runtime_request_id = ${event.payload.id}
+        `;
+        const stored = rows[0]?.answers;
+        if (stored != null) {
+          const answers = yield* decodeStoredAnswers(stored);
+          return { ...event, payload: { ...event.payload, answers } };
+        }
+      }
+      if (
+        event.type === "turn-item.updated" &&
+        event.payload.type === "user_input_request" &&
+        event.payload.questionAnswer === undefined
+      ) {
+        const current = yield* projectionStore.getTurnItem({
+          threadId: event.payload.threadId,
+          itemId: event.payload.id,
+        });
+        if (
+          current?.type === "user_input_request" &&
+          current.questionAnswer?.requestId === event.payload.requestId
+        ) {
+          return {
+            ...event,
+            payload: { ...event.payload, questionAnswer: current.questionAnswer },
+          };
+        }
+      }
+      return event;
+    });
+
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
@@ -424,31 +473,28 @@ const layerBase: Layer.Layer<
       const runBands = new Map<RunId, number>();
       return Effect.forEach(
         events,
-        (event): Effect.Effect<OrchestrationV2DomainEvent, unknown> => {
-          if (event.type !== "turn-item.updated") return Effect.succeed(event);
-          const runId = event.payload.runId;
-          const runOrdinal = runId === null ? undefined : runOrdinals.get(runId);
-          const runBand = runId === null ? undefined : runBands.get(runId);
-          return turnItemPositions
-            .normalize(
+        (input) =>
+          Effect.gen(function* (): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+            const event = yield* keepRecordedAnswer(input);
+            if (event.type !== "turn-item.updated") return event;
+            const runId = event.payload.runId;
+            const runOrdinal = runId === null ? undefined : runOrdinals.get(runId);
+            const runBand = runId === null ? undefined : runBands.get(runId);
+            const payload = yield* turnItemPositions.normalize(
               event.payload,
               {
                 ...(runOrdinal === undefined ? {} : { runOrdinal }),
                 ...(runBand === undefined ? {} : { runBand }),
               },
               event.payload.id === moveTurnItemToEnd,
-            )
-            .pipe(
-              Effect.map((payload) => {
-                // A queued message keeps its submission slot, which is not its run's band.
-                const queued = payload.type === "user_message" && payload.status === "pending";
-                if (runId !== null && !queued) {
-                  runBands.set(runId, TurnItemPositionStore.positionBand(payload.ordinal));
-                }
-                return { ...event, payload };
-              }),
             );
-        },
+            // A queued message keeps its submission slot, which is not its run's band.
+            const queued = payload.type === "user_message" && payload.status === "pending";
+            if (runId !== null && !queued) {
+              runBands.set(runId, TurnItemPositionStore.positionBand(payload.ordinal));
+            }
+            return { ...event, payload };
+          }),
         { concurrency: 1 },
       );
     };
@@ -809,6 +855,12 @@ const layerBase: Layer.Layer<
       Effect.fnUntraced(function* (commandId: CommandId) {
         const existing = yield* commandReceipts.getByCommandId(commandId);
         if (Option.isNone(existing)) {
+          const projectExisting = yield* commandReceipts.getProjectByCommandId(commandId);
+          if (Option.isSome(projectExisting)) {
+            return yield* Effect.fail(
+              `Command ${commandId} was already used by a project command.` as const,
+            );
+          }
           return yield* Effect.die(
             new Error(`Command receipt ${commandId} disappeared during its transaction.`),
           );
@@ -894,6 +946,13 @@ const layerBase: Layer.Layer<
             );
           }
           const outcomes = yield* applyStoredEvents(storedEvents);
+          const cancelledEffectIds =
+            input.cancelUnsettledEffects === undefined
+              ? []
+              : yield* effectOutbox.cancelUnsettled({
+                  threadId: input.threadId,
+                  ...input.cancelUnsettledEffects,
+                });
           yield* effectOutbox.enqueue(input.effects);
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
             commandId: input.commandId,
@@ -905,13 +964,6 @@ const layerBase: Layer.Layer<
             error: null,
           };
           yield* commandReceipts.upsert(receipt);
-          const cancelledEffectIds =
-            input.cancelUnsettledEffects === undefined
-              ? []
-              : yield* effectOutbox.cancelUnsettled({
-                  threadId: input.threadId,
-                  ...input.cancelUnsettledEffects,
-                });
           return { receipt, storedEvents, outcomes, committed: true as const, cancelledEffectIds };
         }),
         (result) =>
