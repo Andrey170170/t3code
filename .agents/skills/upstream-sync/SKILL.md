@@ -134,8 +134,8 @@ Finish with `git worktree remove --force ~/t3-merge-scout`.
   upstream; restore those if a fresh clone lacks them.
 - `scripts/setup-worktree.ts` needs `T3CODE_PROJECT_ROOT`, and Volta cannot
   find `vp` in a worktree that has no `node_modules` yet. Install with the main
-  checkout's binary:
-  `/home/menshikov/projects/t3code/node_modules/.bin/vp i -- --yes`.
+  checkout's binary (pnpm 12 rejects `--yes`; `CI=true` keeps it from prompting):
+  `T3CODE_PROJECT_ROOT=/home/menshikov/projects/t3code CI=true /home/menshikov/projects/t3code/node_modules/.bin/vp i`.
 - Typecheck a package with `~/t3-merge-scout/node_modules/.bin/effect-tsgo tsrs --noEmit`
   run from its directory; lines matching `error TS` are the errors. Effect's
   rules run in the lint pass: from the scratch root,
