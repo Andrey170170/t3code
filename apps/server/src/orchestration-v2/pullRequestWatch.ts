@@ -39,7 +39,9 @@ export type PullRequestWatchChange =
  * reports no reactions on it (none at all, or a read that failed). A review bot such as Codex
  * says "no findings" this way instead of commenting.
  */
-export const pullRequestThumbsUp = (activity: PullRequestActivity): ReadonlyArray<string> | null =>
+export const pullRequestThumbsUp = (
+  activity: Pick<PullRequestActivity, "reactions">,
+): ReadonlyArray<string> | null =>
   activity.reactions === undefined
     ? null
     : (activity.reactions.find((reaction) => reaction.content === "thumbs-up")?.actors ?? []);

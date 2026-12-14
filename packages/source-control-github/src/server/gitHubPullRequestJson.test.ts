@@ -26,7 +26,12 @@ import {
   ReviewerCandidates,
   ViewerPermissions,
 } from "./pullRequestReads.graphql.ts";
-import { ReviewThreadComments, ReviewThreads } from "./pullRequestReviews.graphql.ts";
+import {
+  ConversationThreadComments,
+  PullRequestConversation,
+  ReviewThreadComments,
+  ReviewThreads,
+} from "./pullRequestReviews.graphql.ts";
 
 const through =
   <S extends Schema.Codec<unknown, unknown>, A>(schema: S, map: (result: S["Type"]) => A | null) =>
@@ -883,7 +888,19 @@ describe("review thread decoding", () => {
 });
 
 describe("ReviewThreads", () => {
-  it("caps the initial query after the 104-point rate-limit regression", () => {
+  it("bounds the nested comment cost of the initial review query", () => {
+    // Fork: one gated spread of the pull request's own reactions feeds the PR watch's 👍.
+    expect(PullRequestConversation.document).toContain("...Reactions@include(if:$withReactions)");
+    for (const document of [
+      PullRequestConversation.document
+        .replace("...Reactions@include(if:$withReactions)", "")
+        .replace(/fragment Reactions on Reactable\{.*?(?=fragment |$)/su, ""),
+      ConversationThreadComments.document,
+    ]) {
+      expect(document).not.toMatch(
+        /\.\.\.Reactions|reactors|reactionGroups|commits\(|reviewRequests/u,
+      );
+    }
     const match = ReviewThreads.document.match(
       /reviewThreads\(first:(\d+)[\s\S]*?\.\.\.ThreadComment[\s\S]*$/u,
     );

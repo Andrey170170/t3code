@@ -813,13 +813,7 @@ describe("evaluatePullRequestWatch", () => {
     const told = watch({ thumbsUp: ["reviewer"] });
     assert.deepEqual(evaluate(told, detail(), null, null).next.thumbsUp, ["reviewer"]);
     // A host that did not report the pull request's own reactions did not take any back.
-    const unread = pullRequestThumbsUp({
-      comments: [],
-      commentCount: 0,
-      commentsTruncated: false,
-      reviewThreads: [],
-      commits: [],
-    });
+    const unread = pullRequestThumbsUp({});
     assert.deepEqual(evaluate(told, detail(), noRemarks, unread).next.thumbsUp, ["reviewer"]);
   });
 

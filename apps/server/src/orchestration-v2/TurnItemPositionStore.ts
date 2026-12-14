@@ -56,169 +56,133 @@ export class TurnItemPositionStoreV2 extends Context.Service<
   TurnItemPositionStoreV2Shape
 >()("t3/orchestration-v2/TurnItemPositionStore/TurnItemPositionStoreV2") {}
 
+// The run's band: the batch's hint, else its other placed items' band, else the next free band
+// (never below its ordinal). Items without a run use band 0. 1000000 is BAND_SIZE.
+const bandOf = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly threadId: ThreadId;
+    readonly turnItemId: TurnItemId;
+    readonly runId: RunId | null;
+    readonly runOrdinal: number | undefined;
+    readonly runBand: number | undefined;
+  },
+) => sql`
+  SELECT CASE WHEN ${input.runId} IS NULL THEN 0 ELSE COALESCE(
+    CAST(${input.runBand ?? null} AS INTEGER),
+    (
+      -- Positions, not projected ordinals: databases upgraded through the V2
+      -- migration kept provider ordinals on projected items.
+      SELECT MIN(position.ordinal)
+      FROM orchestration_v2_projection_turn_items AS item
+      JOIN orchestration_v2_turn_item_positions AS position
+        ON position.thread_id = item.thread_id
+        AND position.turn_item_id = item.turn_item_id
+      WHERE item.thread_id = ${input.threadId}
+        AND item.run_id = ${input.runId}
+        AND item.turn_item_id != ${input.turnItemId}
+        -- A queued message holds its submission slot, not its run's band.
+        AND NOT (item.type = 'user_message' AND item.status = 'pending')
+    ) / 1000000,
+    MAX(
+      COALESCE(
+        CAST(${input.runOrdinal ?? null} AS INTEGER),
+        (
+          SELECT ordinal
+          FROM orchestration_v2_projection_runs
+          WHERE thread_id = ${input.threadId} AND run_id = ${input.runId}
+        ),
+        0
+      ),
+      COALESCE(
+        (
+          -- The run's own queued messages use no band yet: a steer placed as the run's
+          -- first item must not push the run's later items past it.
+          SELECT MAX(position.ordinal)
+          FROM orchestration_v2_turn_item_positions AS position
+          LEFT JOIN orchestration_v2_projection_turn_items AS item
+            ON item.thread_id = position.thread_id
+            AND item.turn_item_id = position.turn_item_id
+          WHERE position.thread_id = ${input.threadId}
+            AND NOT COALESCE(
+              item.run_id = ${input.runId}
+                AND item.type = 'user_message'
+                AND item.status = 'pending',
+              false
+            )
+        ) / 1000000 + 1,
+        0
+      )
+    )
+  ) END AS value
+`;
+
 /**
- * A run takes the next unused band when its first item arrives, so the timeline follows start
- * order: a queued run that starts late, and a message steered into it, land at the bottom.
- * The band is never below the run's ordinal, so runs that start in order keep `ordinal` bands.
+ * Shared by standalone allocations and complete provider mutations, all inside SQLite. A run
+ * takes the next unused band at its first item, so the timeline follows start order: a queued
+ * run that starts late, and a message steered into it, land at the bottom.
  */
+export function preparePosition(
+  sql: SqlClient.SqlClient,
+  {
+    threadId,
+    turnItemId,
+    runId,
+    runOrdinal,
+    runBand,
+    placement,
+    keepExisting,
+    moveToEnd,
+  }: Parameters<TurnItemPositionStoreV2Shape["allocate"]>[0],
+) {
+  const band = bandOf(sql, { threadId, turnItemId, runId, runOrdinal, runBand });
+  const bounds = sql`WITH bounds AS (SELECT value * 1000000 AS base FROM (${band}))`;
+  const position = sql<{
+    readonly ordinal: number;
+  }>`SELECT ordinal FROM orchestration_v2_turn_item_positions
+    WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}`;
+  const lo = sql`(SELECT base FROM bounds)`;
+  const range = sql`thread_id = ${threadId} AND ordinal BETWEEN ${lo} AND ${lo}+999999`;
+  const last = sql`(SELECT MAX(ordinal) FROM orchestration_v2_turn_item_positions WHERE ${range})`;
+  const next = sql`COALESCE(${last},${lo})+1`;
+  const allocate =
+    placement === "run_start"
+      ? sql`CASE WHEN EXISTS(SELECT 1 FROM orchestration_v2_turn_item_positions WHERE thread_id = ${threadId} AND ordinal = ${lo}) THEN ${next} ELSE ${lo} END`
+      : next;
+  const writes = [];
+  if (moveToEnd || (!keepExisting && runId !== null)) {
+    // Only an item that was queued, changed run, or is new in this batch can sit outside its
+    // run's band: a steer that missed its turn moves into the run it starts.
+    writes.push(sql`${bounds} UPDATE orchestration_v2_turn_item_positions
+      SET ordinal = (${allocate})
+      WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId} AND ${
+        moveToEnd
+          ? sql`ordinal IS NOT ${last}`
+          : sql`ordinal NOT BETWEEN ${lo} AND ${lo}+999999 AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+              WHERE item.thread_id = ${threadId} AND item.turn_item_id = ${turnItemId}
+                AND item.status IS NOT 'pending' AND item.run_id IS ${runId})`
+      }`);
+  }
+  writes.push(sql`${bounds} INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
+    SELECT ${threadId},${turnItemId},(${allocate}) WHERE NOT EXISTS (${position})`);
+  return { writes, position, ordinal: sql`(${position})` };
+}
+
 export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlClient> = Layer.effect(
   TurnItemPositionStoreV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
-    const existingPosition = (threadId: ThreadId, turnItemId: TurnItemId) =>
-      sql<{ readonly ordinal: number }>`
-        SELECT ordinal
-        FROM orchestration_v2_turn_item_positions
-        WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}
-        LIMIT 1
-      `.pipe(Effect.map((rows) => rows[0]?.ordinal));
-
-    // The position with the item's projection before this batch, which may still be pending.
-    const placedPosition = (threadId: ThreadId, turnItemId: TurnItemId) =>
-      sql<{
-        readonly ordinal: number;
-        readonly runId: string | null;
-        readonly status: string | null;
-      }>`
-        SELECT position.ordinal, item.run_id AS "runId", item.status
-        FROM orchestration_v2_turn_item_positions AS position
-        LEFT JOIN orchestration_v2_projection_turn_items AS item
-          ON item.turn_item_id = position.turn_item_id
-        WHERE position.thread_id = ${threadId} AND position.turn_item_id = ${turnItemId}
-        LIMIT 1
-      `.pipe(Effect.map((rows) => rows[0]));
-
-    // The run's band: the batch's hint, else its other placed items' band, else the next free
-    // band (never below its ordinal). Items without a run use band 0. 1000000 is BAND_SIZE.
-    const bandOf = (input: {
-      readonly threadId: ThreadId;
-      readonly turnItemId: TurnItemId;
-      readonly runId: RunId | null;
-      readonly runOrdinal: number | undefined;
-      readonly runBand: number | undefined;
-    }) => sql`
-      SELECT CASE WHEN ${input.runId} IS NULL THEN 0 ELSE COALESCE(
-        CAST(${input.runBand ?? null} AS INTEGER),
-        (
-          -- Positions, not projected ordinals: databases upgraded through the V2
-          -- migration kept provider ordinals on projected items.
-          SELECT MIN(position.ordinal)
-          FROM orchestration_v2_projection_turn_items AS item
-          JOIN orchestration_v2_turn_item_positions AS position
-            ON position.thread_id = item.thread_id
-            AND position.turn_item_id = item.turn_item_id
-          WHERE item.thread_id = ${input.threadId}
-            AND item.run_id = ${input.runId}
-            AND item.turn_item_id != ${input.turnItemId}
-            -- A queued message holds its submission slot, not its run's band.
-            AND NOT (item.type = 'user_message' AND item.status = 'pending')
-        ) / 1000000,
-        MAX(
-          COALESCE(
-            CAST(${input.runOrdinal ?? null} AS INTEGER),
-            (
-              SELECT ordinal
-              FROM orchestration_v2_projection_runs
-              WHERE thread_id = ${input.threadId} AND run_id = ${input.runId}
-            ),
-            0
-          ),
-          COALESCE(
-            (
-              -- The run's own queued messages use no band yet: a steer placed as the run's
-              -- first item must not push the run's later items past it.
-              SELECT MAX(position.ordinal)
-              FROM orchestration_v2_turn_item_positions AS position
-              LEFT JOIN orchestration_v2_projection_turn_items AS item
-                ON item.thread_id = position.thread_id
-                AND item.turn_item_id = position.turn_item_id
-              WHERE position.thread_id = ${input.threadId}
-                AND NOT COALESCE(
-                  item.run_id = ${input.runId}
-                    AND item.type = 'user_message'
-                    AND item.status = 'pending',
-                  false
-                )
-            ) / 1000000 + 1,
-            0
-          )
-        )
-      ) END AS value
-    `;
-
     const allocate: TurnItemPositionStoreV2Shape["allocate"] =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
-        function* ({
-          threadId,
-          turnItemId,
-          runId,
-          runOrdinal,
-          runBand,
-          placement = "append",
-          keepExisting = false,
-          moveToEnd = false,
-        }) {
-          const band = { threadId, turnItemId, runId, runOrdinal, runBand };
-          const placed = yield* placedPosition(threadId, turnItemId);
-          if (placed !== undefined) {
-            // Only an item that was queued, changed run, or is new in this batch can sit outside
-            // its run's band: a steer that missed its turn moves into the run it starts.
-            const mayHaveMoved =
-              placed.status === null || placed.status === "pending" || placed.runId !== runId;
-            if (!moveToEnd && (keepExisting || runId === null || !mayHaveMoved)) {
-              return placed.ordinal;
-            }
-            const target =
-              runBand ?? (yield* sql<{ readonly value: number }>`${bandOf(band)}`)[0]?.value;
-            if (target === undefined || (!moveToEnd && positionBand(placed.ordinal) === target)) {
-              return placed.ordinal;
-            }
-            yield* sql`
-              UPDATE orchestration_v2_turn_item_positions
-              SET ordinal = (
-                SELECT CASE
-                  WHEN MAX(ordinal) = ${placed.ordinal} THEN ${placed.ordinal}
-                  ELSE ${
-                    placement === "run_start"
-                      ? sql`CASE WHEN COALESCE(MIN(ordinal), ${target} * 1000000 + 1) > ${target} * 1000000 THEN ${target} * 1000000 ELSE MAX(ordinal) + 1 END`
-                      : sql`COALESCE(MAX(ordinal), ${target} * 1000000) + 1`
-                  }
-                END
-                FROM orchestration_v2_turn_item_positions
-                WHERE thread_id = ${threadId}
-                  AND ordinal >= ${target} * 1000000
-                  AND ordinal < (${target} + 1) * 1000000
-              )
-              WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}
-            `;
-            return (yield* existingPosition(threadId, turnItemId)) ?? placed.ordinal;
-          }
-
-          yield* sql`
-            INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
-            WITH band AS (${bandOf(band)})
-            , taken AS (
-              SELECT MIN(ordinal) AS low, MAX(ordinal) AS high
-              FROM orchestration_v2_turn_item_positions, band
-              WHERE thread_id = ${threadId}
-                AND ordinal >= band.value * 1000000
-                AND ordinal < (band.value + 1) * 1000000
-            )
-            SELECT
-              ${threadId},
-              ${turnItemId},
-              ${
-                placement === "run_start"
-                  ? sql`CASE WHEN COALESCE(taken.low, band.value * 1000000 + 1) > band.value * 1000000 THEN band.value * 1000000 ELSE taken.high + 1 END`
-                  : sql`COALESCE(taken.high, band.value * 1000000) + 1`
-              }
-            FROM band, taken
-            WHERE true
-            ON CONFLICT(thread_id, turn_item_id) DO NOTHING
-          `;
-          const ordinal = yield* existingPosition(threadId, turnItemId);
+        function* (input) {
+          const { threadId, turnItemId } = input;
+          const { writes, position } = preparePosition(sql, input);
+          const results = yield* sql.batch([...writes, position] as const);
+          const ordinal = (results.at(-1)?.[0] as { readonly ordinal: number } | undefined)
+            ?.ordinal;
           if (ordinal === undefined) {
             return yield* new TurnItemPositionStoreError({
               threadId,
