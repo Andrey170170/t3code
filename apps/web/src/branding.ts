@@ -1,4 +1,4 @@
-import type { DesktopAppBranding } from "@t3tools/contracts";
+import type { DesktopAppBranding } from "@t3tools/contracts/ipc";
 import {
   formatAppDisplayName,
   resolveHostedAppChannelLabel,
@@ -31,7 +31,7 @@ export const APP_DISPLAY_NAME =
   formatAppDisplayName({ baseName: APP_BASE_NAME, stageLabel: APP_STAGE_LABEL });
 export const APP_VERSION = import.meta.env.APP_VERSION || "0.0.0";
 // This fork's builds publish one track on Forgejo, so the Stable/Nightly switch does not apply.
-export const HAS_DESKTOP_UPDATE_TRACKS = !APP_VERSION.includes("-forgejo.");
+export const hasDesktopUpdateTracks = (version: string) => !version.includes("-forgejo.");
 export const DESKTOP_DOWNLOAD_URL = "https://t3.codes/download";
 // Redirects to the App Store or Google Play to match the phone that opens it.
 export const MOBILE_APP_URL = "https://t3.codes/mobile";

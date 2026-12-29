@@ -1,4 +1,5 @@
-import { OrchestrationV2TurnItem, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import { RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -37,7 +38,8 @@ export interface TurnItemPositionStoreV2Shape {
       readonly turnItemId: TurnItemId;
       readonly runId: RunId | null;
       // `run_start` takes the run's unused first slot, ahead of its items, and appends once it is taken.
-      readonly placement?: "append" | "run_start";
+      // `newest_run` places background questions after the last run that started.
+      readonly placement?: "append" | "run_start" | "newest_run";
       // Keep an existing position even when it lies outside the run's band.
       readonly keepExisting?: boolean;
       // Move an existing position to the end of its run's band.
@@ -135,7 +137,20 @@ export function preparePosition(
     moveToEnd,
   }: Parameters<TurnItemPositionStoreV2Shape["allocate"]>[0],
 ) {
-  const band = bandOf(sql, { threadId, turnItemId, runId, runOrdinal, runBand });
+  // A run can jump the queue, so its ordinal need not match its position on the timeline.
+  const band =
+    placement === "newest_run"
+      ? sql`
+          SELECT COALESCE(MAX(position.ordinal) / 1000000, 0) AS value
+          FROM orchestration_v2_turn_item_positions AS position
+          JOIN orchestration_v2_projection_turn_items AS item
+            ON item.thread_id = position.thread_id AND item.turn_item_id = position.turn_item_id
+          JOIN orchestration_v2_projection_runs AS run
+            ON run.thread_id = item.thread_id AND run.run_id = item.run_id
+          WHERE position.thread_id = ${threadId} AND run.status <> 'queued'
+            AND NOT (item.type = 'user_message' AND item.status = 'pending')
+        `
+      : bandOf(sql, { threadId, turnItemId, runId, runOrdinal, runBand });
   const bounds = sql`WITH bounds AS (SELECT value * 1000000 AS base FROM (${band}))`;
   const position = sql<{
     readonly ordinal: number;
@@ -214,6 +229,17 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           keepExisting: item.status === "pending",
           moveToEnd,
           ...hints,
+          // A request that belongs to no run, its reply, and a failed delivery of that reply are
+          // news. Clients would take a position ahead of the first run for history they have not
+          // loaded, and drop it.
+          ...(item.runId === null &&
+          item.nodeId !== null &&
+          (item.type === "approval_request" ||
+            item.type === "user_input_request" ||
+            item.type === "user_message" ||
+            item.type === "error")
+            ? { placement: "newest_run" as const }
+            : {}),
         }).pipe(Effect.map((ordinal) => (item.ordinal === ordinal ? item : { ...item, ordinal })));
       }),
     });

@@ -37,6 +37,14 @@ describe("OtelEnvironment", () => {
       resourceAttributes: { team: "core", message: "hello world" },
       warnings: [],
     },
+    {
+      name: "trims whitespace around keys and values without touching encoded spaces",
+      env: {
+        OTEL_RESOURCE_ATTRIBUTES: "team=core, host.name = build-7 ,message=%20kept%20",
+      },
+      resourceAttributes: { team: "core", "host.name": "build-7", message: " kept " },
+      warnings: [],
+    },
   ])("resource attributes: $name", ({ env, resourceAttributes, warnings }) =>
     Effect.gen(function* () {
       const resolved = yield* load(env);
@@ -273,4 +281,56 @@ describe("isRelayTracingEnabled", () => {
       );
     }),
   );
+});
+
+describe("resolveTelemetryStatus", () => {
+  const tierOf = (
+    env: Record<string, string>,
+    configuredTier?: "off" | "minimal" | "full",
+    deniedByPolicy?: string,
+  ) => {
+    const status = OtelEnvironment.resolveTelemetryStatus({ env, configuredTier, deniedByPolicy });
+    return [status.effectiveTier, status.lockDetail ?? null] as const;
+  };
+
+  const collector = {
+    T3CODE_TELEMETRY_ENABLED: "true",
+    T3CODE_TELEMETRY_HOST: "https://collector.example",
+    T3CODE_TELEMETRY_KEY: "phc_test_key",
+  };
+
+  it("locks product usage off by default and respects the saved tier after opt-in", () => {
+    assert.deepStrictEqual(tierOf({}), ["off", "T3CODE_TELEMETRY_ENABLED"]);
+    assert.deepStrictEqual(tierOf(collector), ["minimal", null]);
+    assert.deepStrictEqual(tierOf(collector, "full"), ["full", null]);
+    assert.deepStrictEqual(tierOf(collector, "off"), ["off", null]);
+  });
+
+  it("lets an opt-out win over every opt-in", () => {
+    assert.deepStrictEqual(
+      tierOf({ ...collector, T3CODE_TELEMETRY_TIER: "full" }, "full", "Acme"),
+      ["off", "Acme"],
+    );
+    assert.deepStrictEqual(
+      tierOf({ ...collector, DO_NOT_TRACK: "1", T3CODE_TELEMETRY_TIER: "full" }),
+      ["off", "DO_NOT_TRACK"],
+    );
+    assert.deepStrictEqual(
+      tierOf({ ...collector, T3CODE_TELEMETRY_ENABLED: "false", T3CODE_TELEMETRY_TIER: "full" }),
+      ["off", "T3CODE_TELEMETRY_ENABLED"],
+    );
+    assert.isFalse(OtelEnvironment.isRelayTracingEnabled({ CI: "true" }));
+  });
+
+  it("locks to the environment's tier, and reads an unknown tier as off", () => {
+    assert.deepStrictEqual(tierOf({ ...collector, T3CODE_TELEMETRY_TIER: "Full" }, "off"), [
+      "full",
+      "T3CODE_TELEMETRY_TIER",
+    ]);
+    assert.deepStrictEqual(tierOf({ ...collector, T3CODE_TELEMETRY_TIER: "everything" }, "full"), [
+      "off",
+      "T3CODE_TELEMETRY_TIER",
+    ]);
+    assert.deepStrictEqual(tierOf({ ...collector, CI: "true" }, "off"), ["off", null]);
+  });
 });

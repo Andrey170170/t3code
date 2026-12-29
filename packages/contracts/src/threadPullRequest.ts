@@ -26,8 +26,8 @@ export const ThreadLinkedPullRequest = Schema.Struct({
 export type ThreadLinkedPullRequest = typeof ThreadLinkedPullRequest.Type;
 
 /**
- * stack-dismissed hides an unlinked native stack member or branch pull request, so neither sync
- * nor the branch fallback brings it back.
+ * stack-dismissed hides an unlinked pull request so neither stack sync, tracked-repository
+ * discovery, nor the branch fallback brings it back.
  */
 export const ThreadPullRequestLinkSource = Schema.Literals([
   "manual",
@@ -85,15 +85,17 @@ export const ThreadPullRequestKey = Schema.Struct({
 export type ThreadPullRequestKey = typeof ThreadPullRequestKey.Type;
 
 /**
- * Present while the server watches the pull request for its thread. The server wakes the
- * thread's agent when checks finish on the head commit, someone else comments or gives the pull
- * request a 👍, or the branch starts to conflict. The other fields record what the agent was
- * last told, so each change is reported once.
+ * What the agent has already heard about checks, comments, 👍 and merge blockers.
+ * An ended watch retains this record so resuming it does not repeat the same news.
  */
 export const ThreadPullRequestWatch = Schema.Struct({
   startedAt: IsoDateTime,
+  /** When the agent last asked for this watch again while it was already on. */
+  requestedAt: Schema.optional(IsoDateTime),
   headSha: Schema.NullOr(TrimmedNonEmptyString),
   failedChecks: Schema.Array(TrimmedNonEmptyString),
+  /** Attempt IDs in failedChecks order, when the host identifies individual attempts. */
+  failedAttemptIds: Schema.optional(Schema.Array(Schema.NullOr(TrimmedNonEmptyString))),
   passed: Schema.Boolean,
   passedChecks: Schema.Array(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -103,10 +105,8 @@ export const ThreadPullRequestWatch = Schema.Struct({
    * ones passed early, or the failed ones while a failure keeps the required ones from passing.
    */
   owedChecks: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
-  /** Approval holds keyed by workflow run URL, or check name when no run URL is known. */
+  /** Reported approval holds keyed by workflow run URL, or check name when no run URL is known. */
   awaitingApproval: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
-  /** The agent was told checks await approval on this head, so later ones stay quiet. */
-  approvalAnnounced: Schema.optional(Schema.Boolean),
   remarksThrough: IsoDateTime,
   /** Reported remarks at remarksThrough, so late arrivals at that timestamp still count. */
   remarkIds: Schema.Array(TrimmedNonEmptyString),
@@ -118,6 +118,10 @@ export const ThreadPullRequestWatch = Schema.Struct({
   thumbsUp: Schema.NullOr(Schema.Array(TrimmedNonEmptyString)).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Failed pre-merge checks last reported from a CodeRabbit comment, which it repeats on edits. */
+  reportedPreMergeFailures: Schema.optional(
+    Schema.Struct({ remarkId: TrimmedNonEmptyString, digest: TrimmedNonEmptyString }),
+  ),
   conflicting: Schema.Boolean,
   rebaseRequired: Schema.optional(Schema.Boolean),
   /** Last removal seen; null after an empty read, absent before the first read. */
@@ -125,8 +129,8 @@ export const ThreadPullRequestWatch = Schema.Struct({
   /** Wakes in a row with only comments or 👍. Watching stops at a limit, so bots cannot loop it. */
   wakes: NonNegativeInt,
   /**
-   * What is already on the pull request is recorded, not reported: conflicts on the first read, and
-   * checks on the first read that can be trusted to show them (one with a head and a full check read).
+   * Record pre-existing check results on the first reliable read without a notification.
+   * Conflicts, required rebases and checks waiting on a maintainer still need one.
    */
   awaitingBaseline: Schema.optional(Schema.Literals(["all", "checks"])),
   /**
@@ -139,6 +143,11 @@ export const ThreadPullRequestWatch = Schema.Struct({
    * watch keep its thread waiting; absent on watches not read since it existed.
    */
   checksPending: Schema.optional(Schema.Boolean),
+  /**
+   * Checks were running before a push, so none showing up on the new head is news on any host.
+   * Unset once a check shows up or the agent is told.
+   */
+  checksExpected: Schema.optional(Schema.Boolean),
   /** When a push cleared the checks answer, until the host catches up. */
   pushedAt: Schema.optional(IsoDateTime),
   /** How long the watch holds its thread. Absent means until every check finished. */
@@ -158,6 +167,7 @@ export const ThreadPullRequestLink = Schema.Struct({
   /** An actual browser or clone URL; older agent display URLs may be synthesized. */
   repositoryWebUrl: Schema.optional(TrimmedNonEmptyString),
   source: ThreadPullRequestLinkSource,
+  reviewTarget: Schema.optional(Schema.Boolean),
   linkedAt: IsoDateTime,
   snapshot: Schema.NullOr(ThreadPullRequestSnapshot),
   stack: Schema.NullOr(ThreadPullRequestStack),

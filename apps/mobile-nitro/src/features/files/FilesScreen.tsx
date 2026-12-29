@@ -1,15 +1,12 @@
+import { projectEntryPath, projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { msg } from "gt-i18n";
-import type {
-  EnvironmentId,
-  ProjectEntry,
-  ProjectListEntriesResult,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ProjectEntry, ProjectListEntriesResult } from "@t3tools/contracts/project";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import { fileBasename } from "@t3tools/shared/path";
-import { AsyncResult } from "effect/reactivity";
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Platform } from "nitro-ui-core";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import {
@@ -33,6 +30,7 @@ import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { fileIconName, Icon } from "../../ui/Icon.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
+import { useListBottomPadding } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { ListMessage } from "../forge/ForgeUI.tsx";
@@ -190,7 +188,7 @@ export function ThreadFilesInspectorPane(props: {
       environmentId={props.environmentId}
       threadId={props.threadId}
       initialDirectory={props.initialDirectory ?? ""}
-      selectedPath={props.selectedPath ?? null}
+      selectedPath={props.selectedPath ? projectEntryPath(props.selectedPath) : null}
       onOpenFile={(path) => {
         if (inspectorPane?.presentedInSheet) {
           inspectorPane.closeAndRun(() => props.onSelectFile(path));
@@ -223,7 +221,8 @@ function ThreadFilesBrowser(props: {
 }) {
   const theme = useTheme();
   const inspectorPane = useInspectorPane();
-  const insets = useSafeArea("left", "right", "bottom");
+  const insets = useSafeArea("left", "right");
+  const listBottomPadding = useListBottomPadding(16);
   const [threadRef] = useState<ScopedThreadRef>(() => ({
     environmentId: props.environmentId,
     threadId: props.threadId,
@@ -341,7 +340,13 @@ function ThreadFilesBrowser(props: {
       input: { cwd: readable, directoryPath },
     });
     // A recreated folder can still have a query in flight for its old contents.
-    if (force || loadedDirsRef.current.delete(directoryPath)) appAtomRegistry.refresh(atom);
+    if (force || loadedDirsRef.current.delete(directoryPath)) {
+      appAtomRegistry.refresh(atom);
+    } else if (appAtomRegistry.getNodes().has(atom.initialValueTarget ?? atom)) {
+      // Reading a cold atom starts the request, so only inspect an existing listing.
+      const cached = appAtomRegistry.get(atom);
+      if (cached._tag === "Failure" && !cached.waiting) appAtomRegistry.refresh(atom);
+    }
 
     void executeAtomQuery(appAtomRegistry, atom, {
       signal: controller.signal,
@@ -357,7 +362,11 @@ function ThreadFilesBrowser(props: {
         const loading = new Set(current.loadingDirectories);
         if (!loading.delete(directoryPath)) return current;
         if (res._tag !== "Success") {
-          return { ...current, loadingDirectories: loading };
+          const next = { ...current, loadingDirectories: loading };
+          if (current.directoryEntries.has(directoryPath)) return next;
+          const expandedPaths = new Set(current.expandedPaths);
+          expandedPaths.delete(directoryPath);
+          return { ...next, expandedPaths };
         }
         const entries = new Map(current.directoryEntries);
         entries.set(directoryPath, res.value.entries);
@@ -389,10 +398,28 @@ function ThreadFilesBrowser(props: {
           input: { cwd: readable, query: search, limit: SEARCH_LIMIT },
         });
   const searchResult = useOptionalAtomValue(searchAtom);
-  const [rows] = useState(() => new ListDataSource<Rows>());
+  const [rows] = useState(
+    () =>
+      new ListDataSource<Rows>({
+        // Everything EntryRow reads, since each publish rebuilds the nodes.
+        isContentEqualByType: {
+          entry: (left, right) =>
+            left.data.node.path === right.data.node.path &&
+            left.data.node.name === right.data.node.name &&
+            left.data.node.kind === right.data.node.kind &&
+            left.data.node.ignored === right.data.node.ignored &&
+            left.data.depth === right.data.depth &&
+            left.data.expanded === right.data.expanded &&
+            left.data.loading === right.data.loading &&
+            left.data.selected === right.data.selected,
+        },
+      }),
+  );
 
   const handlers: FileTreeHandlers = {
     onToggleDirectory: (path, expand) => {
+      // Results always show folders open, so a toggle would only show after the search.
+      if (search !== "") return;
       if (expand) loadDirectory(path);
       setTreeState((current) => {
         const next = new Set(current.expandedPaths);
@@ -401,8 +428,16 @@ function ThreadFilesBrowser(props: {
         return { ...current, expandedPaths: next };
       });
     },
-    onOpenFile: props.onOpenFile,
+    onOpenFile: (path) => props.onOpenFile(projectPanelPath(path)),
   };
+  const handlersRef = useRef(handlers);
+  useLayoutEffect(() => {
+    handlersRef.current = handlers;
+  });
+  const [rowHandlers] = useState<FileTreeHandlers>(() => ({
+    onToggleDirectory: (path, expand) => handlersRef.current.onToggleDirectory(path, expand),
+    onOpenFile: (path) => handlersRef.current.onOpenFile(path),
+  }));
 
   // The native List owns its rows outside React.
   useEffect(() => {
@@ -537,7 +572,7 @@ function ThreadFilesBrowser(props: {
       : projectName;
 
   return (
-    <FileTreeHandlersContext.Provider value={handlers}>
+    <FileTreeHandlersContext.Provider value={rowHandlers}>
       <View
         layout={{ flex: 1 }}
         style={{ background: inspectorPane !== null ? theme.sheet : theme.screen }}
@@ -555,7 +590,7 @@ function ThreadFilesBrowser(props: {
             right: insets.right,
             top: 8,
             // Android screens draw under the navigation bar; iOS lists inset themselves.
-            bottom: Platform.OS === "android" ? insets.bottom + 16 : 16,
+            bottom: listBottomPadding,
           }}
           refreshControl={{ refreshing: false, onRefresh: refresh }}
           layout={{ flex: 1 }}

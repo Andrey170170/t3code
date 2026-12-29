@@ -6,7 +6,8 @@ import {
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 const ForkReleaseIndex = Schema.Array(
   Schema.Struct({ name: Schema.String, version: Schema.String }),
