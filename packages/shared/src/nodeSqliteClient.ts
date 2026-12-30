@@ -144,10 +144,6 @@ const bindingSize = (value: unknown): number => {
   return isBlob(value) ? value.byteLength : 0;
 };
 
-// Older supported Node releases (24.16 at least) refuse to bind booleans; newer ones bind 0/1.
-const bindable = (params: ReadonlyArray<unknown>) =>
-  params.map((param) => (typeof param === "boolean" ? Number(param) : param)) as any[];
-
 const hasLargeBinding = (params: ReadonlyArray<unknown>): boolean => {
   try {
     let size = 0;
@@ -721,14 +717,6 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             id,
             safeIntegers,
             ...input,
-            ...("sql" in input
-              ? { params: bindable(input.params) }
-              : {
-                  batch: input.batch.map((statement) => ({
-                    ...statement,
-                    params: bindable(statement.params),
-                  })),
-                }),
             cached,
             received,
             savepoints: [...pendingSavepoints],
@@ -1179,13 +1167,13 @@ const make = Effect.fn("makeWithDatabase")(function* (
           if (hasRows(statement)) {
             arrays = mode === "values";
             if (arrays) statement.setReturnArrays(true);
-            result = Exit.succeed(statement.all(...bindable(params)));
+            result = Exit.succeed(statement.all(...(params as any)));
           } else {
             // `run` reports the connection's last insert rowid even for BEGIN. One above 2^53
             // throws on conversion after the statement already took effect, so a discarded
             // result is read as BigInt.
             if (mode !== "raw") statement.setReadBigInts(true);
-            const value = statement.run(...bindable(params));
+            const value = statement.run(...(params as any));
             result = Exit.succeed(
               mode === "raw" ? (value as unknown as ReadonlyArray<unknown>) : [],
             );
