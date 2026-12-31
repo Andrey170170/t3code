@@ -184,6 +184,31 @@ export function preparePosition(
   return { writes, position, ordinal: sql`(${position})` };
 }
 
+export const positionInput = (
+  item: OrchestrationV2TurnItem,
+  hints: TurnItemPositionHints,
+  moveToEnd: boolean,
+): Parameters<TurnItemPositionStoreV2Shape["allocate"]>[0] => ({
+  threadId: item.threadId,
+  turnItemId: item.id,
+  runId: item.runId,
+  // Queued steers keep their submission order until their run starts (see Orchestrator).
+  keepExisting: item.status === "pending",
+  moveToEnd,
+  ...hints,
+  // A request that belongs to no run, its reply, and a failed delivery of that reply are
+  // news. Clients would take a position ahead of the first run for history they have not
+  // loaded, and drop it.
+  ...(item.runId === null &&
+  item.nodeId !== null &&
+  (item.type === "approval_request" ||
+    item.type === "user_input_request" ||
+    item.type === "user_message" ||
+    item.type === "error")
+    ? { placement: "newest_run" as const }
+    : {}),
+});
+
 export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlClient> = Layer.effect(
   TurnItemPositionStoreV2,
   Effect.gen(function* () {
@@ -221,26 +246,9 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
       allocate,
       // Per-event normalization shares the enclosing orchestration span.
       normalize: Effect.fnUntraced(function* (item, hints = {}, moveToEnd = false) {
-        return yield* allocate({
-          threadId: item.threadId,
-          turnItemId: item.id,
-          runId: item.runId,
-          // Queued steers keep their submission order until their run starts (see Orchestrator).
-          keepExisting: item.status === "pending",
-          moveToEnd,
-          ...hints,
-          // A request that belongs to no run, its reply, and a failed delivery of that reply are
-          // news. Clients would take a position ahead of the first run for history they have not
-          // loaded, and drop it.
-          ...(item.runId === null &&
-          item.nodeId !== null &&
-          (item.type === "approval_request" ||
-            item.type === "user_input_request" ||
-            item.type === "user_message" ||
-            item.type === "error")
-            ? { placement: "newest_run" as const }
-            : {}),
-        }).pipe(Effect.map((ordinal) => (item.ordinal === ordinal ? item : { ...item, ordinal })));
+        return yield* allocate(positionInput(item, hints, moveToEnd)).pipe(
+          Effect.map((ordinal) => (item.ordinal === ordinal ? item : { ...item, ordinal })),
+        );
       }),
     });
   }),
